@@ -32,3 +32,12 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+
+# .md
+
+PLAN.md
+
+# .dirs
+.claude
+data
