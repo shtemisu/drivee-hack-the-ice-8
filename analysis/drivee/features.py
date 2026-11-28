@@ -94,7 +94,7 @@ WITH joined AS (
         {date_expr} AS order_date,
         pickup_time_s(e.pickup_m_direct) AS pickup_s_cal,
         CAST(date_diff('second', o.created_ts, e.first_seen_ts) AS INTEGER) AS seen_delay_s,
-        TRY_CAST(wave AS INTEGER) AS wave_num,
+        e.wave_num AS wave_num,
         CAST(e.source = 'smartnotif' AS INTEGER) AS is_smartnotif,
 
         b.orders_per_driver AS fz_orders_per_driver,

@@ -41,3 +41,6 @@ PLAN.md
 # .dirs
 .claude
 data
+# Python
+__pycache__/
+*.pyc
