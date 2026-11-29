@@ -61,6 +61,12 @@ DEFAULTS: dict = {
         "max_idle_s": 2700.0,
         # "orders" | "orders_plus_cancelled" — что считать спросом в слоте
         "demand_mode": "orders",
+        # Кого считать конкурентами за заказ:
+        #   "feed"  — drivers_in_feed (у кого зона была в ленте);
+        #   "bids"  — drivers_with_bids (кто реально ставил);
+        #   "blend" — смесь с весом idle_blend_feed_weight для feed.
+        "idle_driver_mode": "bids",
+        "idle_blend_feed_weight": 0.5,
         # Группы фолбэка — от точной к грубой
         "min_group_days": 3,
     },

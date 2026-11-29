@@ -14,16 +14,24 @@
 3. Сильный наблюдаемый сигнал — **цена пассажира относительно рекомендованной**:
    заказы с `passenger_price >= recommended_price` выполняются в **84.5%**
    случаев против **67.4%** у остальных.
-4. Решение v1 для движка: озвучивать заказ, если
-   **`price_ratio = passenger_price / recommended_price >= 1.0`**, затем
-   применять фильтры водителя (мин. цена, макс. подача, исключённые зоны).
-5. `rate = ₽/час` с ожидаемым простоем **не использовать как фильтр**: внутри
-   `price_ratio ≥ 1` самый высокий `rate` выполняется хуже
-   (0.807 против 0.856–0.859).
-6. Backtest 47 правил на 13 013 окнах подтвердил: `price_ratio ≥ 1` — оптимум
-   при price-разметке (40/40 очков «ума», EV +2.6). Найдена страховка
-   `price_ratio ≥ 1 AND rate ≥ p60`: precision 100% под price и rate,
-   но recall ниже. Подробности — [`backtest_results.md`](backtest_results.md).
+4. **Решение v2 для движка:** `price_ratio ≥ 1.0` **И**
+   `rate_bids ≥ p40` (в бэктесте глобальный p40 = 611.7 ₽/ч; в проде —
+   по зоне/дню/слоту). `rate_bids` — это
+   ₽/час с исправленным простоем: конкуренты — `drivers_with_bids`, а не
+   `drivers_in_feed`. Это многопараметровое правило: цена, подача,
+   длительность поездки, ожидаемый простой и реальная конкуренция.
+5. **Ум считается по `recommend`, а не `announce`.** В логгере и политике
+   основное действие — `recommend`; `announce` без совета очков за ум не даёт.
+6. **Исправленный `idle` усилил rate:** `rate_bids` предсказывает «выполнен
+   и высокий фактический ₽/час» лучше цены (очки profit 27.1 против 21.4).
+   Безопасный вариант — `price AND rate_bids ≥ group_p60`: precision 100%
+   и по цене, и по rate. Подробности — [`backtest_v2_results.md`](backtest_v2_results.md).
+7. **`P(win)` готова:** AUC 0.807. Оптимально ставить **по цене пассажира** —
+   повышение ставки режет шанс выигрыша сильнее, чем добавляет выручки.
+   См. [`win_model.md`](win_model.md).
+8. Новые признаки `radius_m`, `driver_zone`, `drivers_with_bids` (как фильтр),
+   `completion_rate` протестированы — прироста не дают. Жюри просит больше
+   параметров, но правильные параметры — внутри `rate_bids`, а не эти.
 
 ## Что сделано
 
@@ -39,64 +47,86 @@
 - Диагностика лейбла: top-20% vs top-50% водителей, фактическое выполнение,
   разбивки по цене/рейту/подаче/длине.
 
-## Ключевые цифры (holdout с 2025-12-15)
+## Ключевые цифры (v2, holdout с 2025-12-15)
 
 | проверка | результат |
 |---|---|
 | `price_ratio >= 1`, доля выполнения | 84.5% против 67.4% ниже порога |
-| `price_ratio >= 1` против `done` (заказы) | precision 84.8%, recall 64.9%, F1 0.736, покрытие 59.8% |
+| `price_ratio >= 1` против `done` (заказы) | precision 84.8%, recall 64.9%, F1 0.736 |
 | `price_ratio >= 1` против «опытных» топ-20% | precision 2.83%, recall 67.98%, lift 1.13 |
-| «опытные» топ-50% | precision 5.99%, recall 66.11%, lift 1.10 |
 | LightGBM на «опытных» | AUC train 0.894 / val 0.595 / test 0.590 |
-| `rate` внутри `price_ratio >= 1`, квартили | done 0.856 / 0.859 / 0.858 / 0.807 |
+| `rate_bids` (idle по bidders) vs старый `rate_feed` | очки profit_high 27.1 против 20.2 |
+| `price AND rate_bids >= p40` | P(price) 100%, R(price) 64.8%, profit 24.6, EV +2.6 |
+| `price AND rate_bids >= group_p60` | P(price) 100%, P(rate) 100%, profit 24.1, EV +2.6 |
+| `price OR rate_bids >= p60` | покрытие 70.2%, profit 25.9, EV +1.86 |
+| `P(win)` по ставкам | AUC 0.807; оптимально ставить по цене пассажира |
 
 Метрики против «опытных» низкие из-за шумного лейбла: базовые доли 2.5–5.5%,
 и правила почти не поднимают precision. Это не значит, что правило
 `price_ratio >= 1` плохое — оно лучше всего объясняет фактическое выполнение.
 
-**Важно:** автоматический выбор в `rules.json` — это
-`price_ratio >= 1 AND to_zone_cancel_rate <= 0.30` (F1 на holdout 0.0555
-против 0.0550 у простого правила). Разница в пределах шума, поэтому в
-документации зафиксировано простое правило: у него выше recall и его проще
-перенести в Go. Не берите `rules.json.best` вслепую.
+**Важно:** `rate` пересчитан с `idle` по `drivers_with_bids` (реальная
+конкуренция), а не по `drivers_in_feed`. Это меняет вывод: rate стал сильным
+признаком. Новые признаки `radius_m`, `driver_zone`, `drivers_with_bids`
+(как отдельный фильтр), `completion_rate` протестированы — прироста нет.
+Подробности — [`backtest_v2_results.md`](backtest_v2_results.md).
 
 ## Решение для движка (этап 3)
 
 ```go
-func isProfitable(order Order, cfg Config) bool {
+func isProfitable(order Order, ctx Context) bool {
     if order.RecommendedPrice <= 0 {
-        return false // нет базы для сравнения
+        return false
     }
-    return order.PassengerPrice/order.RecommendedPrice >= cfg.PriceRatioThreshold // 1.0
+    if order.PassengerPrice/order.RecommendedPrice < ctx.PriceRatioThreshold { // 1.0
+        return false
+    }
+    pickupS := ctx.PickupSeconds(order.PickupM)
+    idle := ctx.IdleSeconds(order.ToZone, ctx.Dow, ctx.Slot) // drivers_with_bids
+    rate := 3600 * order.PassengerPrice / (pickupS + order.TripDurationS + idle)
+    return rate >= ctx.RateThresholdP40(order.FromZone, ctx.Dow, ctx.Slot)
 }
 ```
 
-- Порог — в конфиг (`1.0`; backtest проверит `0.95` и `1.05`).
+- Основное правило v2: `price_ratio >= 1.0 AND rate_bids >= p40`
+  (глобальный p40 = 611.7 ₽/ч; в проде — по зоне/дню/слоту).
+- Безопасный вариант: `price_ratio >= 1.0 AND rate_bids >= group_p60`.
+- Пороги — в конфиг и в таблицу `(zone, dow, slot)`.
+- **Действие в логе — `recommend`, а не `announce`.** Жюри считает ум по
+  `recommend`; `announce` без рекомендации очков за ум не даёт.
 - Порядок: `isProfitable` → фильтры водителя → дедупликация → политика
-  частоты → озвучка.
+  частоты → `recommend` (и при необходимости `announce`).
 - Поля только из момента `t`: `passenger_price`, `recommended_price`,
-  `trip_distance_m`, `trip_duration_s`, `pickup_m`, зоны. Никаких
-  `status`, `final_price`, `cancel_ts`, `outcome`, `reaction_ts`.
-- `rate` можно считать для подсказки ставки/текста, но **не** для решения
-  «озвучивать или нет».
-- Правило не зависит от водителя — заказ либо выгоден, либо нет. Подача
-  влияет только на фильтры водителя и на совет по ставке.
+  `trip_distance_m`, `trip_duration_s`, `pickup_m`, зоны, время.
+- Ставка: по умолчанию **по цене пассажира**; `P(win)` — lookup по
+  `(source, pickup, bid_ratio)` из [`win_model.md`](win_model.md).
 
 ## Задачи по направлениям
 
-### Backtest (этап 5) — частично сделано
-- Rule-level харнесс готов: 5 000 смен, 13 013 окон по 15 минут, 47 правил
-  под четырьмя определениями. Результаты — в
-  [`backtest_results.md`](backtest_results.md).
-- Подтверждено: `price_ratio >= 1.0` — оптимум при price-разметке (40/40,
-  EV +2.6). Найдена безопасная комбинация
-  `price_ratio >= 1.0 AND rate >= p60` — precision **100%** одновременно
-  под price и rate, но recall 47%/74%.
-- `price OR rate` и фильтры по длине/высокому rate не дают выигрыша.
-- **Осталось:** прогнать тот же Go-движок с задержками STT/TTS, длиной фраз,
-  очередью и штрафом за позднюю озвучку; выбрать финальный порог.
-- Решение по уверенности: если price-разметка вероятна >74% — price-only;
-  иначе безопаснее пересечение (переключается одной строкой конфига).
+### Backtest (этап 5) — rule-level готов, полный прогон впереди
+- Backtest v2 готов: 5 000 смен, **12 889 окон** по 15 минут,
+  `recommend`-семантика, исправленный `idle` по `drivers_with_bids`,
+  TTL, новые признаки. Результаты —
+  [`backtest_v2_results.md`](backtest_v2_results.md).
+- **Главное:** `rate_bids` (idle по реальным конкурентам) предсказывает
+  «выполнен и высокий ₽/час» лучше цены — очки profit 27.1 против 21.4
+  (старый `rate_feed` — 20.2).
+- **Основное правило v2:** `price AND rate_bids >= p40` (глобальный
+  p40 = 611.7 ₽/ч; в проде — по зоне/дню/слоту) — 100% precision
+  по цене, 39.2% покрытия, 64.8% recall, EV +2.6.
+- **Безопасное:** `price AND rate_bids >= group_p60` — 100% precision
+  и по цене, и по rate; покрытие 27.5%.
+- Новые признаки `radius_m`, `driver_zone`, `drivers_with_bids` (фильтр),
+  `completion_rate` не дали прироста.
+- TTL: 0% поздних рекомендаций при решении в момент появления; длина
+  фразы по шаблону ~6 слов.
+- **Осталось:** полный прогон Go-движка с задержками STT/TTS и очередью;
+  пересобрать `dataset.parquet` с `idle_driver_mode="bids"`; уточнить у
+  организаторов 1.7 млн vs 15.8 млн снимков и семантику
+  `announce`/`recommend`.
+- Выбор: v2 основное — `price AND rate_bids p40`; если нужен нулевой риск
+  ложных — `price AND rate_bids group_p60`; price-only — если жюри
+  подтвердит чисто ценовую разметку.
 
 ### Данные / Postgres (этап 2)
 - Загрузить 7 CSV, индексы, материализованное `zone_baseline`.

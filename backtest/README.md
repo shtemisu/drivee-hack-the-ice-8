@@ -3,7 +3,23 @@
 Лёгкий харнесс для этапа 5: проверяет правила на исторических 15-минутных
 окнах и сравнивает их под несколькими определениями «выгодного».
 
-## Запуск
+> **Актуальный харнесс — `backtest_v2.py`.** Он считает `recommend`,
+> order-level окна, исправленный `idle` по `drivers_with_bids`, TTL и
+> новые признаки. Старый `backtest_rules.py` оставлен для сравнения (v1).
+
+## Запуск v2
+
+```bash
+analysis/.venv/bin/python backtest/backtest_v2.py \
+    --config /tmp/drivee_fast.json --shifts 5000 \
+    --window-minutes 15 --delay-ms 500 --notif-ttl-s 10
+```
+
+Результаты: `data/processed/backtest_v2_results.json` и
+`data/processed/backtest_v2_report.md`. Краткая сводка —
+[`docs/backtest_v2_results.md`](../docs/backtest_v2_results.md).
+
+## Запуск v1 (история)
 
 ```bash
 analysis/.venv/bin/python backtest/backtest_rules.py \

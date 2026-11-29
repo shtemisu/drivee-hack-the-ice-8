@@ -1,5 +1,10 @@
 # Backtest правил: результаты и решение
 
+> **Это v1 (старый `idle`, `announce`). Актуальный результат —**
+> **[`backtest_v2_results.md`](backtest_v2_results.md)**: там `recommend`,
+> order-level окна, исправленный `idle` по `drivers_with_bids`, TTL и
+> новые признаки. Документ оставлен для истории и сравнения.
+
 > Для команды. Харнесс: [`backtest/backtest_rules.py`](../backtest/backtest_rules.py),
 > инструкция — [`backtest/README.md`](../backtest/README.md).
 > Технические детали правила — в [`profit_definition.md`](profit_definition.md).

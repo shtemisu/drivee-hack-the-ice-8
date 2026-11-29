@@ -61,6 +61,7 @@ analysis/.venv/bin/python analysis/scripts/run_all.py
 | `scripts/02_build_dataset.py` | exposures → очистка → базовая линия → калибровка → `dataset.parquet` |
 | `scripts/03_labels_and_rules.py` | лейблы + сравнение правил на holdout |
 | `scripts/04_train_model.py` | LightGBM, важность признаков, shallow-дерево |
+| `scripts/05_win_model.py` | `P(win)` по ставкам, lookup-таблица для Go |
 | `scripts/run_all.py` | всё вместе в одном процессе |
 
 Шаги 03 и 04 читают `data/processed/dataset.parquet`, если он есть;
@@ -118,18 +119,25 @@ analysis/.venv/bin/python -m pytest analysis/tests -q
 Покрыто: сквозной прогон на синтетике, калибровка, флаги выбросов и
 пересозданий, метрики, допуск финального куска без `status`/`final_price`.
 
-## Результаты первого прогона (1–21 декабря 2025)
+## Результаты прогона (1–21 декабря 2025)
 
-Подробности — в [`../docs/profit_definition.md`](../docs/profit_definition.md).
+Подробности — в [`../docs/profit_definition.md`](../docs/profit_definition.md)
+и [`../docs/backtest_v2_results.md`](../docs/backtest_v2_results.md).
 
 - Лейбл «что берут опытные водители» оказался шумным: лучший rule precision
-  2.9% при базовой доле 2.5%, AUC модели на новых днях 0.58.
+  2.9% при базовой доле 2.5%, AUC модели на новых днях 0.59.
 - Сильный наблюдаемый сигнал — `passenger_price >= recommended_price`:
   доля выполненных заказов 84.5% против 67.4% ниже порога.
-- Операционное правило v1: `price_ratio >= 1.0`. Метрики против разных
-  лейблов и оговорки — в документе.
-- `rate` с ожидаемым простоем не подтвердился как фильтр: доля `done` по
-  бинам `rate` не монотонна.
+- **Исправлен `idle_s`:** конкуренты — `drivers_with_bids`
+  (`baseline.idle_driver_mode = "bids"`), а не `drivers_in_feed`.
+  С исправленным idle `rate_bids` предсказывает «выполнен и высокий
+  фактический ₽/час» лучше цены: очки profit 27.1 против 21.4.
+- Операционное правило v2: `price_ratio >= 1.0 AND rate_bids >= p40`
+  по (зона, день недели, слот). Безопасный вариант:
+  `price AND rate_bids >= group_p60` — 100% precision по цене и rate.
+- `P(win)` по ставкам: AUC 0.807; оптимально ставить по цене пассажира
+  (`scripts/05_win_model.py`).
+- Backtest v2: [`../backtest/backtest_v2.py`](../backtest/backtest_v2.py).
 
 ## Чего здесь нет
 

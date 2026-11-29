@@ -31,6 +31,8 @@
     "min_idle_s": 60.0,
     "max_idle_s": 2700.0,
     "demand_mode": "orders",
+    "idle_driver_mode": "bids",
+    "idle_blend_feed_weight": 0.5,
     "min_group_days": 3
   },
   "reference": {

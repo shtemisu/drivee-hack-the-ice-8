@@ -228,6 +228,23 @@ def rule_library(thresholds: dict) -> list[dict]:
         f"{base} AND coalesce(rate_expected_per_hour,-1) BETWEEN {thresholds['p40']:.2f} AND {thresholds['p75']:.2f}",
         "combo")
 
+    # Многопараметровое правило, найденное логистической регрессией на цели
+    # «выполнен и высокий фактический ₽/час»: rate сам по себе уже включает
+    # цену, подачу, поездку и простой; добавляется спрос в зоне высадки.
+    # Порог 478 ₽/ч — p60 фактического rate на train.
+    add("rate_ge_478", "coalesce(rate_expected_per_hour,-1) >= 478.0", "rate")
+    add("tree_rate_demand",
+        "(coalesce(rate_expected_per_hour,-1) >= 478.0) OR "
+        "(coalesce(rate_expected_per_hour,-1) >= 400.0 "
+        " AND coalesce(to_zone_orders_per_driver,0) >= 0.9)",
+        "combo")
+    add("rate_478_and_price_floor_0.9",
+        "coalesce(rate_expected_per_hour,-1) >= 478.0 AND coalesce(price_ratio,0) >= 0.9",
+        "combo")
+    add("rate_478_and_price_floor_1.0",
+        "coalesce(rate_expected_per_hour,-1) >= 478.0 AND coalesce(price_ratio,0) >= 1.0",
+        "combo")
+
     return rules
 
 

@@ -44,3 +44,8 @@ data
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Generated assistant logs and local output
+log.csv
+server/output/
