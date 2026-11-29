@@ -16,7 +16,7 @@ type Notification struct {
 	SentTS                            time.Time
 	ReactionTS                        *time.Time
 	Status                            NotificationStatus
-	DriverZone                        int
+	DriverZone                        string
 	Price                             int
 	PickupM                           int
 	Wave                              int

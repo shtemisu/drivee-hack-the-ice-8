@@ -19,6 +19,11 @@ analysis/.venv/bin/python backtest/backtest_v2.py \
 `data/processed/backtest_v2_report.md`. Краткая сводка —
 [`docs/backtest_v2_results.md`](../docs/backtest_v2_results.md).
 
+Заодно скрипт выгружает артефакты для Go в `data/processed/engine/`:
+пороги по `(from_zone, dow, slot)`, простой по `(to_zone, dow, slot)`,
+`rule_config.json` и `win_lookup.csv`. Описание колонок и формул —
+[`docs/engine_artifacts.md`](../docs/engine_artifacts.md).
+
 ## Запуск v1 (история)
 
 ```bash

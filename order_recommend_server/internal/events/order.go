@@ -12,7 +12,7 @@ const (
 type Order struct {
 	OrderID          int
 	CreatedTS        time.Time
-	FromZone, ToZone int
+	FromZone, ToZone string
 	TripDistanceM    int
 	TripDurationS    int
 	PassengerPrice   int

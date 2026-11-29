@@ -15,9 +15,15 @@ type ActionType string
 type DefaultCSVPath string
 
 const (
-	SpeakerDriver    SpeakerType    = "driver"
-	SpeakerAssistant SpeakerType    = "assistant"
-	DefaultPath      DefaultCSVPath = "output/log.csv"
+	SpeakerDriver    SpeakerType = "driver"
+	SpeakerAssistant SpeakerType = "assistant"
+
+	Announce  ActionType = "announce"
+	Recommend ActionType = "recommend"
+	Info      ActionType = "info"
+	Command   ActionType = "command"
+
+	DefaultPath DefaultCSVPath = "output/log.csv"
 )
 
 const dateTimeMilli = "2006-01-02 15:04:05.000"
@@ -61,7 +67,7 @@ func (l *Logger) CreateCSVFile() error {
 	defer file.Close()
 
 	writer := csv.NewWriter(file)
-	headers := []string{"TS", "Speaker", "OrderID", "Action", "BID", "Text", "RealTS"}
+	headers := []string{"ts", "speaker", "order_id", "action", "bid", "text", "real_ts"}
 
 	if err := writer.Write(headers); err != nil {
 		return fmt.Errorf("failed to write headers: %w", err)

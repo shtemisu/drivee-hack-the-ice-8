@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -264,6 +265,7 @@ def build_threshold_tables(con, cutoff: str) -> None:
 CREATE OR REPLACE TABLE thr_{mode} AS
 SELECT
     from_zone, dow, slot,
+    quantile_cont(rate_{mode}, 0.40) AS thr_p40,
     quantile_cont(rate_{mode}, 0.60) AS thr,
     count(*) AS n
 FROM w2
@@ -447,6 +449,85 @@ WHERE {where} AND {label} IS NOT NULL
     return m
 
 
+def export_engine_artifacts(con, cfg: dict, thresholds: dict) -> Path:
+    """Выгружает таблицы и конфиг, которые нужны Go-движку.
+
+    Файлы кладутся в ``data/processed/engine/``:
+      * ``zone_rate_thresholds.csv`` — p40/p60 по (from_zone, dow, slot);
+      * ``zone_idle_bids.csv`` — idle по (to_zone, dow, slot, exclude_date);
+      * ``zone_idle_bids_avg.csv`` — то же, медиана по датам (проще для Go);
+      * ``rule_config.json`` — пороги, калибровка, политика действий.
+    """
+    out = Path(cfg["_out_dir"]) / "engine"
+    out.mkdir(parents=True, exist_ok=True)
+
+    con.execute(
+        f"""
+COPY (
+    SELECT from_zone, dow, slot, thr_p40, thr AS thr_p60, n
+    FROM thr_bids
+    ORDER BY from_zone, dow, slot
+) TO '{out / "zone_rate_thresholds.csv"}' (HEADER, DELIMITER ',')
+"""
+    )
+    con.execute(
+        f"""
+COPY (
+    SELECT zone, dow, slot, exclude_date, idle_s
+    FROM zb_bids
+    ORDER BY zone, dow, slot, exclude_date
+) TO '{out / "zone_idle_bids.csv"}' (HEADER, DELIMITER ',')
+"""
+    )
+    con.execute(
+        f"""
+COPY (
+    SELECT zone, dow, slot, median(idle_s) AS idle_s, count(*) AS n_dates
+    FROM zb_bids
+    GROUP BY 1, 2, 3
+    ORDER BY 1, 2, 3
+) TO '{out / "zone_idle_bids_avg.csv"}' (HEADER, DELIMITER ',')
+"""
+    )
+
+    calib_path = Path(cfg["_out_dir"]) / "calibration.json"
+    calib = json.loads(calib_path.read_text(encoding="utf-8")) if calib_path.exists() else {}
+    baseline = cfg["baseline"]
+    rule_config = {
+        "price_ratio_threshold": 1.0,
+        "rate_threshold_mode": "PRICE_AND_RATE_P40",
+        "rate_p40_global": thresholds["bids_p40"],
+        "rate_p60_global": thresholds["bids_p60"],
+        "rate_group_fallback": "global",
+        "pickup_calibration": {
+            "intercept_s": calib.get("intercept_s"),
+            "slope_s_per_m": calib.get("slope_s_per_m"),
+            "min_s": calib.get("apply_min_s", 30.0),
+            "max_s": calib.get("apply_max_s", 1800.0),
+        },
+        "idle": {
+            "min_s": baseline["min_idle_s"],
+            "max_s": baseline["max_idle_s"],
+            "source": "drivers_with_bids",
+        },
+        "notification_ttl_s": 10,
+        "bid": {"policy": "passenger_price", "win_lookup": "win_lookup.csv"},
+        "phrase": {"target_words": 6, "max_words": 12},
+        "actions": {
+            "profitable": "recommend",
+            "unprofitable": "silent",
+            "announce_without_recommend": False,
+        },
+    }
+    (out / "rule_config.json").write_text(
+        json.dumps(rule_config, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    win_lookup = Path(cfg["_out_dir"]) / "win_lookup.csv"
+    if win_lookup.exists():
+        shutil.copy2(win_lookup, out / "win_lookup.csv")
+    return out
+
+
 def run(con, cfg: dict, shifts: int, window_minutes: int, delay_ms: int,
         notif_ttl_s: int) -> dict:
     out = ensure_out_dir(cfg)
@@ -468,6 +549,7 @@ def run(con, cfg: dict, shifts: int, window_minutes: int, delay_ms: int,
     thresholds = rate_thresholds(con, cutoff)
     build_threshold_tables(con, cutoff)
     build_labels(con, thresholds, cutoff)
+    engine_dir = export_engine_artifacts(con, cfg, thresholds)
 
     train_where = f"order_date < DATE '{cutoff}'"
     test_where = f"order_date >= DATE '{cutoff}'"
@@ -502,6 +584,7 @@ def run(con, cfg: dict, shifts: int, window_minutes: int, delay_ms: int,
         "delay_ms": delay_ms,
         "notification_ttl_s": notif_ttl_s,
         "thresholds": thresholds,
+        "engine_artifacts": str(engine_dir),
         "idle_mode_default": cfg["baseline"].get("idle_driver_mode"),
         "labels": {
             "label_price": "price >= recommended",
