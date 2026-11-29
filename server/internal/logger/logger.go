@@ -20,6 +20,8 @@ const (
 	DefaultPath      DefaultCSVPath = "output/log.csv"
 )
 
+const dateTimeMilli = "2006-01-02 15:04:05.000"
+
 type Logger struct {
 	mu   sync.Mutex
 	path string
@@ -48,11 +50,7 @@ func (l *Logger) GetInfo(ctx context.Context /*тут должны быть да
 	return &LogFormat{}, nil
 }
 
-func (l *Logger) CreateCSVFile(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
+func (l *Logger) CreateCSVFile() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -73,10 +71,7 @@ func (l *Logger) CreateCSVFile(ctx context.Context) error {
 	return writer.Error()
 }
 
-func (l *Logger) WriteInCSV(ctx context.Context, log *LogFormat) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func (l *Logger) WriteInCSV(log *LogFormat) error {
 	if log == nil {
 		return fmt.Errorf("log entry cannot be nil")
 	}
@@ -93,13 +88,13 @@ func (l *Logger) WriteInCSV(ctx context.Context, log *LogFormat) error {
 	writer := csv.NewWriter(file)
 
 	record := []string{
-		log.TS.Format(time.DateTime),
+		log.TS.Format(dateTimeMilli),
 		string(log.Speaker),
 		strconv.FormatUint(uint64(log.OrderID), 10),
 		string(log.Action),
 		strconv.FormatUint(uint64(log.BID), 10),
 		log.Text,
-		log.RealTS.Format(time.DateTime),
+		log.RealTS.Format(dateTimeMilli),
 	}
 
 	if err := writer.Write(record); err != nil {
