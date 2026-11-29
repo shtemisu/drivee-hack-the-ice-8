@@ -19,7 +19,8 @@ import (
 	"personal-ai-assistant/internal/infrastructure/csvsource"
 	"personal-ai-assistant/internal/infrastructure/recorder"
 	"personal-ai-assistant/internal/infrastructure/settings"
-	"personal-ai-assistant/internal/infrastructure/speaker"
+	logspeaker "personal-ai-assistant/internal/infrastructure/speaker"
+	"personal-ai-assistant/internal/infrastructure/voiceclient"
 	"personal-ai-assistant/internal/usecase"
 )
 
@@ -37,6 +38,8 @@ func run() error {
 	limit := flag.Int("limit", 0, "max events to replay, 0 = all (CLI mode)")
 	httpAddr := flag.String("http-addr", "", "start HTTP API on address, e.g. :8080")
 	mode := flag.String("mode", "decision", "decision or speech (CLI mode)")
+	voiceURL := flag.String("voice-url", os.Getenv("VOICE_URL"),
+		"voice sidecar base URL; empty = LogSpeaker")
 	flag.Parse()
 
 	if *mode != "decision" && *mode != "speech" {
@@ -61,11 +64,13 @@ func run() error {
 	var sink usecase.PhraseSink
 	var policy *usecase.Policy
 	if *mode == "speech" {
-		policy = usecase.NewPolicy(
-			speaker.NewLog(800*time.Millisecond),
-			logRecorder,
-			clockService,
-		)
+		var speechEngine usecase.Speaker
+		if *voiceURL != "" {
+			speechEngine = voiceclient.NewTTSSpeaker(voiceclient.New(*voiceURL))
+		} else {
+			speechEngine = logspeaker.NewLog(800 * time.Millisecond)
+		}
+		policy = usecase.NewPolicy(speechEngine, logRecorder, clockService)
 		sink = policy
 	} else {
 		sink = usecase.NewDirectSink(logRecorder, clockService)

@@ -9,7 +9,7 @@
 У ассистента два входа, и их нельзя смешивать:
 
 | поток | кто начинает | что происходит |
-|---|---|---|
+| --- | --- | --- |
 | **A. Ассистент предлагает заказ** | лента / уведомление | событие → правило → фраза → TTS → звук + `log.csv` |
 | **B. Водитель говорит команду** | микрофон | PCM → VAD → STT → интент → действие → ответ → TTS → звук + `log.csv` |
 
@@ -51,7 +51,7 @@ log.csv  (recommend в момент начала звука)
 Где это лежит:
 
 | шаг | файл | статус |
-|---|---|---|
+| --- | --- | --- |
 | Event adapter из CSV | `internal/infrastructure/csvsource` | ✅ |
 | Event adapter из WebSocket | `internal/controller/ws` | ❌ нет |
 | Правило «выгодный» | `internal/domain/pricing.go` | ✅ |
@@ -60,7 +60,7 @@ log.csv  (recommend в момент начала звука)
 | Фраза | `internal/usecase/recommend.go` | ✅ шаблон |
 | VAD + STT (sidecar) | `voice/` | ✅ Vosk + energy VAD |
 | TTS (sidecar) | `voice/` | ✅ Piper |
-| Go-адаптер к voice | `infrastructure/voiceclient` | ❌ следующий шаг |
+| Go-адаптер к voice | `infrastructure/voiceclient` | ✅ HTTP-клиент + TTSSpeaker |
 | Лог | `internal/infrastructure/recorder` | ✅ |
 | JSON смены для фронта | `analysis/scripts/06_export_simulation.py` | ✅ |
 
@@ -115,7 +115,7 @@ log.csv  (command для водителя, info для ответа)
 «ИИ» в решении — это не один LLM. Это три разных слоя:
 
 | слой | что делает | где |
-|---|---|---|
+| --- | --- | --- |
 | **Офлайн-анализ** | калибровка подачи, пороги p40/p60, `P(win)` | `analysis/`, `data/processed/engine/` |
 | **Runtime-правило** | цена + ₽/час + настройки + дедупликация | `internal/domain`, `internal/usecase` |
 | **Голос** | VAD, STT, TTS | `voice/` (Python) |
@@ -130,7 +130,7 @@ LLM можно использовать офлайн для генерации �
 звука ответа. Ориентир по стадиям:
 
 | стадия | бюджет |
-|---|---:|
+| --- | ---: |
 | VAD фиксирует конец речи | 50 мс |
 | STT | 200–300 мс |
 | intent parser | 10 мс |
@@ -143,7 +143,7 @@ LLM можно использовать офлайн для генерации �
 ## 6. Что готово и чего нет
 
 | компонент | готово |
-|---|---|
+| --- | --- |
 | Правило «выгодный» | ✅ |
 | Загрузка смены из CSV | ✅ |
 | Дедупликация лента/уведомление | ✅ |
@@ -154,7 +154,7 @@ LLM можно использовать офлайн для генерации �
 | `LogSpeaker` (речь без звука) | ✅ |
 | TTS (sidecar) | ✅ Piper |
 | VAD / STT (sidecar) | ✅ Vosk + energy VAD |
-| Go-адаптер к voice | ❌ |
+| Go-адаптер к voice | ✅ `voiceclient` + `TTSSpeaker` |
 | Intent parser | ❌ |
 | WebSocket для симулятора | ❌ |
 | Настройки из PostgreSQL | ❌ |
@@ -162,10 +162,10 @@ LLM можно использовать офлайн для генерации �
 
 ## 7. Порядок сборки
 
-1. `usecase.Policy` + `LogSpeaker` — прогнать решение через очередь и писать
-   `recommend` в момент «начала речи» (пока без звука).
-2. `voice/` — Python sidecar: VAD + STT + TTS, HTTP/gRPC.
-3. `controller/ws` — события смены и аудио в обе стороны.
+1. ✅ `usecase.Policy` + `LogSpeaker` — очередь и запись `recommend`
+   в момент «начала речи».
+2. ✅ `voice/` — Python sidecar: VAD + STT (Vosk) + TTS (Piper).
+3. ⏳ `controller/ws` — события смены и аудио в обе стороны.
 4. Intent parser — 10 команд без переспрашиваний.
 5. `infrastructure/settings/postgres` — настройки водителя.
 6. E2E-замер задержки на реальной смене.

@@ -31,11 +31,14 @@ go -C order_recommend_server run ./cmd/server \
     --shift 40792 --out output/log_test.csv
 ```
 
-Режим озвучки (очередь, кулдаун, тихий режим; пока `LogSpeaker` без звука):
+Режим озвучки (очередь, кулдаун, тихий режим). Без `--voice-url` работает
+`LogSpeaker`, с ним — реальный Piper через voice sidecar:
 
 ```bash
 go -C order_recommend_server run ./cmd/server \
-    --shift 40792 --mode speech --limit 30 --out output/log_speech.csv
+    --shift 40792 --mode speech --limit 30 \
+    --voice-url http://127.0.0.1:8090 \
+    --out output/log_speech.csv
 ```
 
 HTTP API:

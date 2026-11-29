@@ -123,5 +123,7 @@ analysis/.venv/bin/python -m unittest discover -s voice/tests -v
 ## Что дальше
 
 - WebSocket-стриминг аудио (сейчас HTTP: один запрос — один ответ).
-- Go-адаптер `infrastructure/tts` → `usecase.Speaker`.
+- Отдавать WAV в браузер через `controller/ws`.
 - Intent parser команд водителя.
+
+Go-адаптер уже есть: `infrastructure/voiceclient` + `TTSSpeaker`.
