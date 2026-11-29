@@ -13,7 +13,9 @@
 | **A. Ассистент предлагает заказ** | лента / уведомление | событие → правило → фраза → TTS → звук + `log.csv` |
 | **B. Водитель говорит команду** | микрофон | PCM → VAD → STT → интент → действие → ответ → TTS → звук + `log.csv` |
 
-Сейчас реализован только путь A, и то **без TTS**: решение принимается и пишется в лог, но в динамик ничего не уходит.
+Сейчас реализованы оба «мозга» — решение и политика озвучки — и Python
+sidecar с Vosk/Piper. Не хватает Go-адаптера к voice и WebSocket, поэтому
+в реальный динамик звук ещё не идёт.
 
 ## 2. Поток A: ассистент сам предлагает заказ
 
@@ -54,9 +56,11 @@ log.csv  (recommend в момент начала звука)
 | Event adapter из WebSocket | `internal/controller/ws` | ❌ нет |
 | Правило «выгодный» | `internal/domain/pricing.go` | ✅ |
 | Настройки водителя | `internal/usecase/recommend.go` + `infrastructure/settings` | ⚠️ статические |
-| Политика озвучки | `internal/usecase/policy.go` | ❌ нет |
+| Политика озвучки | `internal/usecase/policy.go` | ✅ |
 | Фраза | `internal/usecase/recommend.go` | ✅ шаблон |
-| TTS | `voice/` + `infrastructure/tts` | ❌ нет |
+| VAD + STT (sidecar) | `voice/` | ✅ Vosk + energy VAD |
+| TTS (sidecar) | `voice/` | ✅ Piper |
+| Go-адаптер к voice | `infrastructure/voiceclient` | ❌ следующий шаг |
 | Лог | `internal/infrastructure/recorder` | ✅ |
 | JSON смены для фронта | `analysis/scripts/06_export_simulation.py` | ✅ |
 
@@ -148,8 +152,9 @@ LLM можно использовать офлайн для генерации �
 | JSON смены для фронта | ✅ |
 | Политика озвучки (очередь, кулдаун, тихий режим, прерывание) | ✅ |
 | `LogSpeaker` (речь без звука) | ✅ |
-| TTS | ❌ |
-| VAD / STT | ❌ |
+| TTS (sidecar) | ✅ Piper |
+| VAD / STT (sidecar) | ✅ Vosk + energy VAD |
+| Go-адаптер к voice | ❌ |
 | Intent parser | ❌ |
 | WebSocket для симулятора | ❌ |
 | Настройки из PostgreSQL | ❌ |
