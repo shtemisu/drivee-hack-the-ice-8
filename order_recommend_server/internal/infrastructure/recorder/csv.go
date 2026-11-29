@@ -62,10 +62,15 @@ func (c *CSV) Record(ctx context.Context, record usecase.Record) error {
 	}
 	defer file.Close()
 
+	speaker := record.Speaker
+	if speaker == "" {
+		speaker = "assistant"
+	}
+
 	writer := csv.NewWriter(file)
 	row := []string{
 		record.TS.Format(dateTime),
-		"assistant",
+		speaker,
 		strconv.Itoa(record.OrderID),
 		string(record.Action),
 		strconv.Itoa(record.Bid),

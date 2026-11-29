@@ -12,31 +12,40 @@ func TestDriverSettingsAllows(t *testing.T) {
 	}
 
 	t.Run("defaults allow everything", func(t *testing.T) {
-		if !(DriverSettings{}).Allows(order) {
+		if !(DriverSettings{}).Allows(order, 5000) {
 			t.Fatal("default settings must allow")
 		}
 	})
 
 	t.Run("min price", func(t *testing.T) {
-		if (DriverSettings{MinPrice: 400}).Allows(order) {
+		if (DriverSettings{MinPrice: 400}).Allows(order, 5000) {
 			t.Fatal("min_price must filter")
 		}
 	})
 
-	t.Run("max distance", func(t *testing.T) {
-		if (DriverSettings{MaxOrderDistanceM: 3000}).Allows(order) {
-			t.Fatal("max distance must filter")
+	t.Run("max trip distance", func(t *testing.T) {
+		if (DriverSettings{MaxOrderDistanceM: 3000}).Allows(order, 5000) {
+			t.Fatal("max trip distance must filter")
+		}
+	})
+
+	t.Run("max pickup distance", func(t *testing.T) {
+		if (DriverSettings{MaxPickupM: 3000}).Allows(order, 5000) {
+			t.Fatal("max pickup distance must filter")
+		}
+		if !(DriverSettings{MaxPickupM: 3000}).Allows(order, 1000) {
+			t.Fatal("short pickup must pass")
 		}
 	})
 
 	t.Run("ignore from zone", func(t *testing.T) {
-		if (DriverSettings{IgnoreZones: []string{"1"}}).Allows(order) {
+		if (DriverSettings{IgnoreZones: []string{"1"}}).Allows(order, 5000) {
 			t.Fatal("ignore from zone must filter")
 		}
 	})
 
 	t.Run("ignore to zone", func(t *testing.T) {
-		if (DriverSettings{IgnoreZones: []string{"2"}}).Allows(order) {
+		if (DriverSettings{IgnoreZones: []string{"2"}}).Allows(order, 5000) {
 			t.Fatal("ignore to zone must filter")
 		}
 	})

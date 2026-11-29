@@ -54,6 +54,11 @@ func (c *Controller) Run(ctx context.Context, shiftID, limit int) error {
 		if err := c.waiter.WaitIdle(waitCtx); err != nil {
 			return fmt.Errorf("wait for speech: %w", err)
 		}
+		if withErr, ok := c.waiter.(interface{ Err() error }); ok {
+			if err := withErr.Err(); err != nil {
+				return fmt.Errorf("speech: %w", err)
+			}
+		}
 	}
 	return nil
 }

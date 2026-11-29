@@ -20,7 +20,7 @@ const (
 )
 
 // PriceRatio — отношение цены пассажира к рекомендованной.
-func (o *Order) PriceRatio() float64 {
+func (o Order) PriceRatio() float64 {
 	if o.RecommendedPrice <= 0 {
 		return 0
 	}
@@ -29,7 +29,7 @@ func (o *Order) PriceRatio() float64 {
 
 // IsOutlier отсекает заказы, которые не должны попадать в правило:
 // слишком короткие/долгие поездки, слишком длинные и без цены.
-func (o *Order) IsOutlier() bool {
+func (o Order) IsOutlier() bool {
 	if o.TripDurationS < MinTripDurationS || o.TripDurationS > MaxTripDurationS {
 		return true
 	}

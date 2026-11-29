@@ -129,6 +129,19 @@ func loadConfig(path string) (Config, error) {
 		return cfg, fmt.Errorf("%s: pickup_calibration.slope_s_per_m must be > 0", path)
 	}
 
+	if cfg.RateThresholdMode == "" {
+		cfg.RateThresholdMode = "PRICE_AND_RATE_P40"
+	}
+	switch cfg.RateThresholdMode {
+	case "PRICE_AND_RATE_P40":
+	case "PRICE_AND_RATE_GROUP_P60":
+		if cfg.RateP60Global <= 0 {
+			return cfg, fmt.Errorf("%s: rate_p60_global must be > 0", path)
+		}
+	default:
+		return cfg, fmt.Errorf("%s: unknown rate_threshold_mode %q", path, cfg.RateThresholdMode)
+	}
+
 	return cfg, nil
 }
 

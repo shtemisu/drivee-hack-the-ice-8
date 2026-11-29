@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"sort"
+	"sync"
 	"time"
 
 	"personal-ai-assistant/internal/domain"
@@ -13,6 +14,10 @@ import (
 type Replay struct {
 	repository ShiftRepository
 	recommend  *Recommend
+
+	// HTTP может вызвать Run параллельно. Сессия Recommend хранит
+	// состояние смены, поэтому прогоны сериализуем.
+	mu sync.Mutex
 }
 
 func NewReplay(repository ShiftRepository, recommend *Recommend) *Replay {
@@ -20,6 +25,9 @@ func NewReplay(repository ShiftRepository, recommend *Recommend) *Replay {
 }
 
 func (r *Replay) Run(ctx context.Context, shiftID, limit int) (Stats, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	shift, err := r.repository.LoadShift(ctx, shiftID)
 	if err != nil {
 		return Stats{}, err
@@ -28,6 +36,7 @@ func (r *Replay) Run(ctx context.Context, shiftID, limit int) (Stats, error) {
 	if err := r.recommend.StartSession(ctx, shift); err != nil {
 		return Stats{}, err
 	}
+	defer r.recommend.EndSession(shiftID)
 
 	type timelineEvent struct {
 		ts    time.Time

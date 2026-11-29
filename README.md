@@ -47,6 +47,16 @@ HTTP API:
 go -C order_recommend_server run ./cmd/server --http-addr :8080
 ```
 
+Разбор голосовой команды без микрофона (проверка интентов):
+
+```bash
+go -C order_recommend_server run ./cmd/intent "ставь четыреста пятьдесят"
+```
+
+Диспетчер команд (`internal/usecase/dialogue.go`) применяет интент к
+текущему заказу, настройкам и политике озвучки. Наружу он выйдет через
+WebSocket; пока покрыт юнит-тестами.
+
 Артефакты движка генерируются так:
 
 ```bash

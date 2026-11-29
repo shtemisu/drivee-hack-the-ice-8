@@ -215,7 +215,8 @@ type ClientMessage =
 interface DriverSettingsView {
   minPrice: number;
   desiredEarningsPerHour: number;
-  maxOrderDistanceM: number;
+  maxOrderDistanceM: number; // ограничение на длину поездки
+  maxPickupM: number;        // ограничение на подачу («не дальше 3 км»)
   ignoreZones: ZoneId[];
   priorityZones: ZoneId[];
 }
@@ -244,6 +245,13 @@ type ServerMessage =
       speaking: boolean; // сейчас говорит
       queue: number;     // сколько фраз в очереди
     }
+  | {
+      // Пришло после команды «только от 300», «не дальше 3 км»,
+      // «в область не беру»: фронт обновляет панель настроек.
+      type: "session.settings";
+      sessionId: string;
+      settings: DriverSettingsView;
+    }
   | { type: "error"; code: string; message: string };
 ```
 
@@ -268,6 +276,12 @@ type ServerMessage =
 - `announce` — нейтрально озвучил, без совета (в текущей версии не
   используется для невыгодных);
 - `info` — ответ на команду или подсказка.
+
+Ответ на `driver.command` приходит как `assistant.phrase` с `action: "info"`
+и `orderId` того заказа, к которому относилась команда (`null`, если
+активного заказа нет). `bid` заполняется для команды «ставь». Команды
+«тихо»/«говори» дополнительно меняют `session.state.quiet`, а команды
+настроек — присылают `session.settings`.
 
 ## 7. Экраны и данные для дизайнера
 

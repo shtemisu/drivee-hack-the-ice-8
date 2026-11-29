@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type Policy struct {
 	nextAllowed   time.Time
 	interrupted   bool
 	quiet         bool
+	lastErr       error
 
 	wake chan struct{}
 }
@@ -102,7 +104,7 @@ func (p *Policy) Run(ctx context.Context) {
 		p.interrupted = false
 		p.mu.Unlock()
 
-		_ = p.speaker.Speak(speakCtx, phrase.Text, func(started time.Time) {
+		err := p.speaker.Speak(speakCtx, phrase.Text, func(started time.Time) {
 			p.mu.Lock()
 			p.currentStart = started
 			p.mu.Unlock()
@@ -115,6 +117,11 @@ func (p *Policy) Run(ctx context.Context) {
 				RealTS:  started,
 			})
 		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			p.mu.Lock()
+			p.lastErr = err
+			p.mu.Unlock()
+		}
 
 		cancel()
 
@@ -228,6 +235,13 @@ func (p *Policy) SetQuiet(quiet bool) {
 	if !quiet {
 		p.signal()
 	}
+}
+
+// Err возвращает последнюю ошибку спикера (например, недоступен TTS).
+func (p *Policy) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastErr
 }
 
 // WaitIdle ждёт, пока очередь опустеет и ассистент договорит.

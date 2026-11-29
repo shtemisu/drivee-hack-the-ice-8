@@ -76,7 +76,10 @@ func run() error {
 		sink = usecase.NewDirectSink(logRecorder, clockService)
 	}
 
-	recommend := usecase.NewRecommend(model, settings.NewStatic(), sink)
+	// Memory, а не Static: команды водителя меняют настройки на лету.
+	// Когда появится PostgreSQL, здесь будет settings.NewPostgres(...).
+	settingsStore := settings.NewMemory()
+	recommend := usecase.NewRecommend(model, settingsStore, sink)
 	repository := csvsource.New(dataPath, model.NotificationTTL())
 	replay := usecase.NewReplay(repository, recommend)
 

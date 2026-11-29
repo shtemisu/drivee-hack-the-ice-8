@@ -18,6 +18,20 @@ type SettingsProvider interface {
 	Get(ctx context.Context, driverID int) (domain.DriverSettings, error)
 }
 
+// SettingsStore умеет ещё и сохранять изменения из голосовых команд.
+// PostgreSQL-реализация появится, когда другой разработчик отдаст БД;
+// пока используется infrastructure/settings.Memory.
+type SettingsStore interface {
+	SettingsProvider
+	Update(ctx context.Context, driverID int, settings domain.DriverSettings) error
+}
+
+// SpeechControl — то, что диспетчеру нужно от политики озвучки.
+// Узкий интерфейс: команда «тихо» не должна знать про очередь и TTS.
+type SpeechControl interface {
+	SetQuiet(quiet bool)
+}
+
 // Recorder пишет log.csv. Реализация — infrastructure/recorder.
 type Recorder interface {
 	Record(ctx context.Context, record Record) error
@@ -26,6 +40,7 @@ type Recorder interface {
 // Record — одна строка лога.
 type Record struct {
 	TS      time.Time
+	Speaker string // "assistant" или "driver"; пусто = assistant
 	OrderID int
 	Action  domain.Action
 	Text    string

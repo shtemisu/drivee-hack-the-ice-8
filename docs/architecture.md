@@ -208,11 +208,11 @@ DDL ниже — согласованный контракт. Сами мигр�
 | слой | путь | что внутри |
 |---|---|---|
 | **domain** | `internal/domain` | `Order`, `FeedSnapshot`, `Notification`, `DriverSettings`, `Phrase`, правило `Evaluate` |
-| **usecase** | `internal/usecase` | `Recommend`, `Replay`, `DirectSink`, порты `SettingsProvider`, `Recorder`, `PhraseSink` |
+| **usecase** | `internal/usecase` | `Recommend`, `Replay`, `Policy`, `Dispatcher`, `DirectSink`, порты `SettingsProvider`, `SettingsStore`, `Recorder`, `PhraseSink`, `SpeechControl` |
 | **infrastructure** | `internal/infrastructure/artifacts` | загрузка `rule_config.json` и CSV-порогов |
 | | `internal/infrastructure/csvsource` | чтение смены из CSV кейса |
 | | `internal/infrastructure/recorder` | запись `log.csv` |
-| | `internal/infrastructure/settings` | пока статические настройки, позже PostgreSQL |
+| | `internal/infrastructure/settings` | настройки в памяти + заглушка Static; позже PostgreSQL |
 | | `internal/infrastructure/clock` | системное время |
 | **controller** | `internal/controller/cli` | CLI-адаптер: запуск и статистика |
 | **composition root** | `cmd/server` | собирает слои вместе |
@@ -229,11 +229,10 @@ PostgreSQL нужен, когда включаем персонализацию.
 
 ## 6. Открытые вопросы
 
-1. **`max_order_distance_m`** — это длина поездки (`trip_distance_m`) или
-   расстояние подачи (`pickup_m`)? В схеме сейчас записано как длина
-   поездки в метрах. Если водитель говорит «не дальше 3 км» про подачу —
-   нужен отдельный `max_pickup_distance_m`. Если в UI километры — на входе
-   API переводим в метры.
+1. ~~**`max_order_distance_m`** — длина поездки или подача?~~ Решено:
+   `max_order_distance_m` — длина поездки (`trip_distance_m`), для команды
+   «не дальше 3 км» добавлен отдельный `max_pickup_m` (проверяется по
+   `pickup_m` из события ленты). В лог и API расстояние приходит в метрах.
 2. **`driver_zones_ignore`** — фильтровать по `from_zone`, `to_zone` или
    по обоим? Сейчас в документе — по обоим.
 3. **`desired_earnings_per_hour`** — жёсткий порог или только ориентир для

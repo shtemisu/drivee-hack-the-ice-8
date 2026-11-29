@@ -9,6 +9,8 @@ const (
 	ActionRecommend Action = "recommend"
 	ActionAnnounce  Action = "announce"
 	ActionInfo      Action = "info"
+	// ActionCommand — команда самого водителя (accept, bid, quiet, …).
+	ActionCommand Action = "command"
 )
 
 // Phrase — одобренная к озвучке фраза.

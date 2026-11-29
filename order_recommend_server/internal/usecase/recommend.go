@@ -22,10 +22,11 @@ type Stats struct {
 }
 
 type session struct {
-	shift    domain.Shift
-	settings domain.DriverSettings
-	seen     map[int]struct{}
-	stats    Stats
+	shift       domain.Shift
+	settings    domain.DriverSettings
+	seen        map[int]struct{}
+	stats       Stats
+	lastOrderID int
 }
 
 // Recommend — ядро сервиса рекомендаций.
@@ -62,10 +63,17 @@ func (r *Recommend) StartSession(ctx context.Context, shift domain.Shift) error 
 
 	r.sessions[shift.ID] = &session{
 		shift:    shift,
-		settings: settings,
+		settings: cloneSettings(settings),
 		seen:     make(map[int]struct{}),
 	}
 	return nil
+}
+
+// EndSession освобождает состояние смены после проигрывания.
+func (r *Recommend) EndSession(shiftID int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.sessions, shiftID)
 }
 
 func (r *Recommend) OnFeed(ctx context.Context, snapshot domain.FeedSnapshot) error {
@@ -132,7 +140,7 @@ func (r *Recommend) handle(
 
 	// Настройки только сужают список. Если заказ не прошёл глобальное
 	// правило — молчим, даже если он идеально подходит водителю.
-	if !s.settings.Allows(order) {
+	if !s.settings.Allows(order, pickupM) {
 		s.stats.Filtered++
 		return nil
 	}
@@ -160,11 +168,51 @@ func (r *Recommend) handle(
 		Priority:       s.settings.Priority(order),
 	}
 
+	// Запоминаем заказ до озвучки: если TTS упал, водитель всё равно
+	// слышал/видел рекомендацию и может сказать «бери» или «ставь».
+	s.lastOrderID = orderID
+
 	if err := r.sink.Offer(ctx, phrase); err != nil {
 		return fmt.Errorf("offer phrase for order %d: %w", orderID, err)
 	}
 	s.stats.Recommended++
 	return nil
+}
+
+// LastOrder возвращает заказ, который ассистент рекомендовал последним.
+// Именно к нему относятся команды «бери», «пропусти» и «ставь».
+func (r *Recommend) LastOrder(shiftID int) (domain.Order, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[shiftID]
+	if !ok || s.lastOrderID == 0 {
+		return domain.Order{}, false
+	}
+	order, ok := s.shift.Orders[s.lastOrderID]
+	return order, ok
+}
+
+// ClearLastOrder вызывается после accept/skip: заказ отработан,
+// повторная команда не должна применяться к нему ещё раз.
+func (r *Recommend) ClearLastOrder(shiftID int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if s, ok := r.sessions[shiftID]; ok {
+		s.lastOrderID = 0
+	}
+}
+
+// UpdateSettings меняет настройки активной сессии. Следующие события
+// ленты уже используют новые фильтры.
+func (r *Recommend) UpdateSettings(shiftID int, settings domain.DriverSettings) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if s, ok := r.sessions[shiftID]; ok {
+		s.settings = cloneSettings(settings)
+	}
 }
 
 // Stats возвращает копию счётчиков сессии.
