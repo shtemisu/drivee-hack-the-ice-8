@@ -13,8 +13,8 @@
 |---|---:|---|
 | `rule_config.json` | — | пороги, калибровка, политика действий |
 | `zone_rate_thresholds.csv` | 8 290 | `p40`/`p60` по `(from_zone, dow, slot)` |
-| `zone_idle_bids.csv` | 58 020 | простой по `(zone, dow, slot, exclude_date)` |
-| `zone_idle_bids_avg.csv` | 24 401 | простой, медиана по датам — проще для Go |
+| `zone_idle_bids.csv` | 58 020 | простой по `(zone, dow, slot, exclude_date)` — как в backtest |
+| `zone_idle_bids_avg.csv` | 24 401 | медиана по датам — fallback, если даты нет |
 | `win_lookup.csv` | 48 | `P(win)` по `(source, pickup_bin, ratio_bin)` |
 
 `dow`: 1 = понедельник … 7 = воскресенье.
@@ -36,13 +36,18 @@
 
 ```text
 pickup_s = clamp(128.84 + 0.143495 * pickup_m, 30, 1800)
-idle_s   = lookup(to_zone, dow, slot)        // drivers_with_bids
+idle_s   = lookup(to_zone, dow, slot, order_date)  // LODO, как в backtest
+           или медиана по датам, если даты нет
 rate     = 3600 * passenger_price
            / (pickup_s + trip_duration_s + idle_s)
 ```
 
 `pickup_m` — расстояние по прямой из ленты/уведомления (не из `bids.csv`).
 `idle_s` уже ограничен в `[60, 2700]` при сборке, повторно клипить не нужно.
+
+Использовать среднее по датам **нельзя** для точного совпадения с backtest:
+на смене 40792 это меняло 4 решения из 498. В Go сначала берётся строка
+`zone_idle_bids.csv` для даты заказа, и только потом — `zone_idle_bids_avg.csv`.
 
 ## Правило
 

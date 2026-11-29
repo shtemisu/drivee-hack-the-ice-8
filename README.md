@@ -3,6 +3,10 @@
 ## Документы
 
 - [Архитектура: два сервиса и общая БД](docs/architecture.md)
+- [Политика озвучки](docs/speech_policy.md)
+- [Голосовой пайплайн: от события до звука](docs/voice_pipeline.md)
+- [Контракт симуляции для фронта и дизайна](docs/frontend_contract.md)
+- [Статические данные симулятора](web/README.md)
 - [Определение «выгодного» заказа](docs/profit_definition.md)
 - [Артефакты для Go-движка](docs/engine_artifacts.md)
 - [Backtest v2: результаты](docs/backtest_v2_results.md)
@@ -14,14 +18,30 @@
 
 - Офлайн-анализ данных: `analysis/`.
 - Backtest правил: `backtest/backtest_v2.py`.
-- Go-движок: `order_recommend_server/internal/engine/`.
-- Вертикальный срез: `order_recommend_server/cmd/server` проигрывает одну смену и пишет `log.csv`.
+- Go-сервис рекомендаций: Clean Architecture, правило, очередь озвучки.
+- Вертикальный срез: проигрывает смену и пишет `log.csv`.
+- HTTP API: `/healthz` и `/api/replay`.
 
-## Запуск вертикального среза
+## Запуск
+
+Режим решения (пишет все рекомендации в лог):
 
 ```bash
 go -C order_recommend_server run ./cmd/server \
     --shift 40792 --out output/log_test.csv
+```
+
+Режим озвучки (очередь, кулдаун, тихий режим; пока `LogSpeaker` без звука):
+
+```bash
+go -C order_recommend_server run ./cmd/server \
+    --shift 40792 --mode speech --limit 30 --out output/log_speech.csv
+```
+
+HTTP API:
+
+```bash
+go -C order_recommend_server run ./cmd/server --http-addr :8080
 ```
 
 Артефакты движка генерируются так:

@@ -1,4 +1,4 @@
-package engine
+package artifacts
 
 import (
 	"os"
@@ -10,25 +10,29 @@ import (
 func TestLoad(t *testing.T) {
 	dir := findEngineDir(t)
 
-	e, err := Load(dir)
+	model, err := Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(e.rateP40); got < 8000 {
+	if got := len(model.rateP40); got < 8000 {
 		t.Fatalf("rate thresholds: got %d, want >= 8000", got)
 	}
-	if got := len(e.idle); got < 24000 {
+	if got := len(model.idle); got < 24000 {
 		t.Fatalf("idle rows: got %d, want >= 24000", got)
 	}
 
-	if got := e.Threshold("1", 1, 0); got == 0 {
+	if got := model.RateThreshold("1", 1, 0); got == 0 {
 		t.Fatal("threshold for zone 1 is zero")
 	}
-	if got := e.Threshold("other", 1, 0); got == 0 {
+	if got := model.RateThreshold("other", 1, 0); got == 0 {
 		t.Fatal("fallback threshold is zero")
+	}
+	if got := model.PickupSeconds(1000); got <= 0 {
+		t.Fatalf("pickup seconds: got %f", got)
 	}
 }
 
+// findEngineDir ищет data/processed/engine независимо от рабочего каталога.
 func findEngineDir(t *testing.T) string {
 	t.Helper()
 

@@ -1,4 +1,4 @@
-package engine
+package artifacts
 
 type PickupConfig struct {
 	InterceptS float64 `json:"intercept_s"`
@@ -22,8 +22,8 @@ type Config struct {
 	NotificationTTLS    int          `json:"notification_ttl_s"`
 }
 
-type Group struct {
-	Zone string
-	Dow  int
-	Slot int
+type group struct {
+	zone string
+	dow  int
+	slot int
 }

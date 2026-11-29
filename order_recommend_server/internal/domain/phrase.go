@@ -1,0 +1,23 @@
+package domain
+
+import "time"
+
+// Action — действие ассистента в log.csv.
+type Action string
+
+const (
+	ActionRecommend Action = "recommend"
+	ActionAnnounce  Action = "announce"
+	ActionInfo      Action = "info"
+)
+
+// Phrase — одобренная к озвучке фраза.
+type Phrase struct {
+	OrderID        int
+	Text           string
+	Action         Action
+	EventTS        time.Time
+	AvailableUntil time.Time
+	Rate           float64
+	Priority       int
+}

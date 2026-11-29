@@ -17,26 +17,51 @@
 Оба сервиса подключаются к **одной PostgreSQL напрямую**. Синхронных
 HTTP-вызовов между сервисами в горячем пути нет.
 
-На старте оба сервиса живут в одном Go-модуле `personal-ai-assistant` как
-два отдельных бинарника (`cmd/recommendation`, `cmd/settings`). Это не мешает
-деплоить и масштабировать их раздельно; если понадобится, вынесем в разные
-модули без изменения контрактов.
+На старте Recommendation Service живёт в модуле `personal-ai-assistant`
+(`order_recommend_server/`), Driver Settings Service — отдельным модулем.
+Это не мешает деплоить и масштабировать их раздельно; контракты — таблицы
+из раздела 3.
 
 ```
-┌─────────────────────────────┐     ┌─────────────────────────────┐
-│ Recommendation Service      │     │ Driver Settings Service     │
-│                             │     │                             │
-│ feed / notifications        │     │ REST / gRPC API             │
-│ engine artifacts            │     │ валидация зон               │
-│ правило + фильтры           │     │ CRUD настроек               │
-└──────────────┬──────────────┘     └──────────────┬──────────────┘
-               │                                   │
-               │            PostgreSQL             │
-               └───────────────┬───────────────────┘
-                               │
-        driver_settings, driver_zones_priority,
-        driver_zones_ignore, zones
+┌──────────────────────────── Simulator (web) ────────────────────────────┐
+│  CSV смены → проигрыватель по ts ×1/×N   лента   уведомления   микрофон  │
+└───────────────┬──────────────────────────────────────────────▲──────────┘
+                │ events (WebSocket)                           │ audio + UI
+┌───────────────▼──────────────────────────────────────────────┴──────────┐
+│ Recommendation Service (Go)                                             │
+│                                                                         │
+│  ┌────────────┐   ┌─────────────────┐   ┌────────────┐   ┌───────────┐  │
+│  │ Event      │   │ Decision        │   │ Speech     │   │ Speaker   │  │
+│  │ adapter    │──▶│ engine          │──▶│ policy     │──▶│ adapter   │  │
+│  │ feed/notif │   │ + settings      │   │ queue/TTL/ │   │ TTS / log │  │
+│  │            │   │                 │   │ quiet      │   │           │  │
+│  └────────────┘   └────────┬────────┘   └─────┬──────┘   └─────┬─────┘  │
+│                            │ settings cache   │ log recommend  │        │
+└────────────────────────────┼──────────────────┼────────────────┼────────┘
+                             │                  │                │
+                  ┌──────────▼─────────┐        │       ┌────────▼────────┐
+                  │ PostgreSQL         │        │       │ Python voice    │
+                  │ shared DB          │        │       │ VAD / STT / TTS │
+                  └──────────▲─────────┘        │       └─────────────────┘
+                             │                  │
+                  ┌──────────┴─────────┐        ▼
+                  │ Driver Settings    │   log.csv / WS events
+                  │ Service (Go)       │
+                  └────────────────────┘
 ```
+
+Внутри Recommendation Service четыре компонента, и их нельзя смешивать:
+
+| компонент | вопрос | где |
+|---|---|---|
+| **Event adapter** | что произошло и в каком порядке? | CSV replay / WebSocket |
+| **Decision** | заказ выгодный и подходит водителю? | `internal/domain` + `internal/usecase` |
+| **Speech policy** | можно ли сейчас говорить и что? | `internal/usecase/policy.go` |
+| **Speaker** | как превратить текст в звук? | `LogSpeaker` / `TTSSpeaker` |
+
+Политика озвучки согласована: кулдаун 1.5 с, очередь 2, тихий режим,
+прерывание только если новый заказ на 25% выгоднее и текущая фраза звучит
+меньше секунды. Подробности — [`speech_policy.md`](speech_policy.md).
 
 ## 2. Границы сервисов
 
@@ -66,12 +91,18 @@ HTTP-вызовов между сервисами в горячем пути н�
   → личный порог: rate_bids >= max(p40, desired_earnings_per_hour)
   → приоритетные зоны: только ранжирование, не фильтр
   → дедупликация и TTL
-  → recommend
+  → политика озвучки: очередь, кулдаун, «не перебивать»
+  → Speaker (TTS) + запись recommend в момент начала речи
 ```
 
 **Важно:** настройки водителя только **сужают** список. Они не могут сделать
 невыгодный заказ выгодным. Если заказ не прошёл глобальное правило — молчим,
 даже если он идеально подходит под настройки.
+
+**Политика озвучки** — отдельный слой после решения. Она решает не «выгодный
+ли заказ», а «можно ли сейчас говорить и что именно». Правила, состояния и
+контракт — в [`speech_policy.md`](speech_policy.md). Без этого слоя сервис
+только пишет в лог и молчит.
 
 **Кэш настроек:** рекомендации не ходят в БД на каждый заказ. Настройки
 водителя читаются при старте смены и обновляются раз в 5 секунд (или по
@@ -172,12 +203,22 @@ DDL ниже — согласованный контракт. Сами мигр�
 
 ## 5. Изменения в репозитории
 
-| модуль | что внутри |
-|---|---|
-| `order_recommend_server/cmd/server` | текущий CLI: одна смена → `log.csv` |
-| `order_recommend_server/internal/engine` | правило «выгодный», уже готово |
-| `order_recommend_server/internal/repository` | доступ к БД, появится позже |
-| `order_recommend_server/internal/settings` | чтение и кэш настроек водителя |
+Код разложен по Clean Architecture:
+
+| слой | путь | что внутри |
+|---|---|---|
+| **domain** | `internal/domain` | `Order`, `FeedSnapshot`, `Notification`, `DriverSettings`, `Phrase`, правило `Evaluate` |
+| **usecase** | `internal/usecase` | `Recommend`, `Replay`, `DirectSink`, порты `SettingsProvider`, `Recorder`, `PhraseSink` |
+| **infrastructure** | `internal/infrastructure/artifacts` | загрузка `rule_config.json` и CSV-порогов |
+| | `internal/infrastructure/csvsource` | чтение смены из CSV кейса |
+| | `internal/infrastructure/recorder` | запись `log.csv` |
+| | `internal/infrastructure/settings` | пока статические настройки, позже PostgreSQL |
+| | `internal/infrastructure/clock` | системное время |
+| **controller** | `internal/controller/cli` | CLI-адаптер: запуск и статистика |
+| **composition root** | `cmd/server` | собирает слои вместе |
+
+Зависимости идут только внутрь: `controller → usecase → domain`,
+`infrastructure → domain/usecase`. Домен не знает про CSV, БД и TTS.
 
 Driver Settings Service живёт отдельным модулем; его структуру и миграции
 готовит другой разработчик. Общий контракт — таблицы из раздела 3.
