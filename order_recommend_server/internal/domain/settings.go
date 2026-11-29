@@ -1,5 +1,7 @@
 package domain
 
+import "slices"
+
 // DriverSettings — личные предпочтения водителя.
 // Нулевые значения означают «без ограничения».
 type DriverSettings struct {
@@ -45,10 +47,5 @@ func (s DriverSettings) Priority(o Order) int {
 }
 
 func containsZone(zones []string, zone string) bool {
-	for _, candidate := range zones {
-		if candidate == zone {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(zones, zone)
 }
