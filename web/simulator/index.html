@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Симуляция смены</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <section id="select">
+    <div class="top"><h1>Выбор смены</h1><span class="chip" id="srcchip"></span></div>
+    <div id="shifts"></div>
+  </section>
+
+  <section id="sim" hidden>
+    <header class="top">
+      <button class="round" id="back">←</button>
+      <div class="ttl" id="ttl"></div>
+      <span class="chip" id="conn">…</span>
+    </header>
+    <div class="ctl">
+      <span class="clock" id="clock">00:00:00</span>
+      <div class="spd" id="spd"><button data-s="1">1x</button><button data-s="2">2x</button><button data-s="4">4x</button></div>
+      <button class="round sm" id="pp">⏸</button>
+    </div>
+    <div class="shiftbar"><i id="tbar"></i></div>
+    <div id="final" class="final" hidden>Финальный кусок — без исходов</div>
+
+    <div class="assist">
+      <button class="mic" id="mic">🎙</button>
+      <div class="ab"><div class="lbl" id="astate">Ассистент ждёт</div><div class="atext" id="atext">—</div></div>
+    </div>
+    <div class="cmd"><input id="cmd" placeholder="Команда ассистенту, например: тише"><button id="send">→</button></div>
+
+    <div id="notif"></div>
+    <div class="cnt"><span>Пропущено заказов</span><b id="missed">0</b></div>
+    <div id="feed"></div>
+  </section>
+  <div id="loading">Загрузка смены…</div>
+  <div id="toast"></div>
+</div>
+<script src="mock.js"></script>
+<script src="script.js"></script>
+</body>
+</html>
