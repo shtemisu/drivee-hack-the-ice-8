@@ -1,0 +1,7 @@
+.git
+.env
+Dockerfile
+README.md
+**/*_test.go
+tmp/
+bin/

@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: drivee-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrations:
+    image: ghcr.io/kukymbr/goose-docker:3.24.2
+    container_name: drivee-migrations
+    command: -dir /migrations postgres "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:5432/${POSTGRES_DB}?sslmode=disable" up
+    volumes:
+      - ./driver_settings_server/migrations:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    container_name: drivee-redis
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  driver_settings_server:
+    build:
+      context: ./driver_settings_server
+      dockerfile: Dockerfile
+    container_name: driver-settings-server
+    env_file:
+      - ./driver_settings_server/.env
+    environment:
+      HTTP_ADDR: ${DRIVER_SETTINGS_HOST}:${DRIVER_SETTINGS_PORT}
+      REDIS_ADDR: ${REDIS_HOST}:${REDIS_PORT}
+      PG_DSN: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:5432/${POSTGRES_DB}?sslmode=disable
+    ports:
+      - "${DRIVER_SETTINGS_PORT}:${DRIVER_SETTINGS_PORT}"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  order_recommend_server:
+    image: golang:1.27-alpine
+    container_name: order-recommend-server
+    working_dir: /app
+    volumes:
+      - ./order_recommend_server:/app
+      - ./data:/data:ro
+    command: >
+      sh -c "go run ./cmd/server
+      --http-addr ${ORDER_RECOMMEND_HOST}:${ORDER_RECOMMEND_PORT}
+      --data-dir /data
+      --engine-dir /data/processed/engine
+      --out /app/output/log.csv"
+    ports:
+      - "${ORDER_RECOMMEND_PORT}:${ORDER_RECOMMEND_PORT}"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redis_data:
