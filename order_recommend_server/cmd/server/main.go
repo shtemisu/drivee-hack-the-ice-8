@@ -14,6 +14,7 @@ import (
 
 	"personal-ai-assistant/internal/controller/cli"
 	"personal-ai-assistant/internal/controller/httpapi"
+	wsapi "personal-ai-assistant/internal/controller/ws"
 	"personal-ai-assistant/internal/infrastructure/artifacts"
 	"personal-ai-assistant/internal/infrastructure/clock"
 	"personal-ai-assistant/internal/infrastructure/csvsource"
@@ -84,10 +85,21 @@ func run() error {
 	replay := usecase.NewReplay(repository, recommend)
 
 	if *httpAddr != "" {
-		if policy != nil {
-			return fmt.Errorf("speech mode is not supported over HTTP yet")
+		wsController, err := wsapi.New(wsapi.Deps{
+			Repository: repository,
+			Model:      model,
+			Settings:   settingsStore,
+			Recorder:   logRecorder,
+			Clock:      clockService,
+		})
+		if err != nil {
+			return err
 		}
-		return serveHTTP(*httpAddr, httpapi.New(replay))
+
+		mux := http.NewServeMux()
+		mux.Handle("/ws", wsController)
+		mux.Handle("/", httpapi.New(replay).Handler())
+		return serveHTTP(*httpAddr, mux)
 	}
 
 	if *shiftID <= 0 {
@@ -107,10 +119,10 @@ func run() error {
 	return cli.New(replay, os.Stdout, waiter).Run(ctx, *shiftID, *limit)
 }
 
-func serveHTTP(addr string, controller *httpapi.Controller) error {
+func serveHTTP(addr string, handler http.Handler) error {
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           controller.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

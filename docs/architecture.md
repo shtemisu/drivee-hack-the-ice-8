@@ -215,6 +215,8 @@ DDL ниже — согласованный контракт. Сами мигр�
 | | `internal/infrastructure/settings` | настройки в памяти + заглушка Static; позже PostgreSQL |
 | | `internal/infrastructure/clock` | системное время |
 | **controller** | `internal/controller/cli` | CLI-адаптер: запуск и статистика |
+| | `internal/controller/httpapi` | HTTP: `/healthz`, `/api/replay` |
+| | `internal/controller/ws` | WebSocket `/ws`: смена, лента, уведомления, команды |
 | **composition root** | `cmd/server` | собирает слои вместе |
 
 Зависимости идут только внутрь: `controller → usecase → domain`,

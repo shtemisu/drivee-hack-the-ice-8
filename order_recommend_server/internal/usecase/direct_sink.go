@@ -24,5 +24,6 @@ func (s *DirectSink) Offer(ctx context.Context, phrase domain.Phrase) error {
 		Action:  phrase.Action,
 		Text:    phrase.Text,
 		RealTS:  s.clock.Now(),
+		Bid:     phrase.Bid,
 	})
 }

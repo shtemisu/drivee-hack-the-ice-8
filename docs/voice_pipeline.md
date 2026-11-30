@@ -14,9 +14,9 @@
 | **B. Водитель говорит команду** | микрофон | PCM → VAD → STT → интент → действие → ответ → TTS → звук + `log.csv` |
 
 Реализованы оба «мозга» — решение и политика озвучки — Python sidecar
-с Vosk/Piper, Go-клиент к нему и диспетчер команд. Не хватает WebSocket,
-поэтому из браузера звук и микрофон ещё не подключены; CLI и HTTP-клиент
-к voice работают.
+с Vosk/Piper, Go-клиент к нему, диспетчер команд и WebSocket-контроллер.
+Браузер уже получает рекомендации и ответы на команды текстом; осталось
+отдать в WebSocket TTS-аудио и подключить микрофон.
 
 ## 2. Поток A: ассистент сам предлагает заказ
 
@@ -54,7 +54,7 @@ log.csv  (recommend в момент начала звука)
 | шаг | файл | статус |
 | --- | --- | --- |
 | Event adapter из CSV | `internal/infrastructure/csvsource` | ✅ |
-| Event adapter из WebSocket | `internal/controller/ws` | ❌ нет |
+| Event adapter из WebSocket | `internal/controller/ws` | ✅ |
 | Правило «выгодный» | `internal/domain/pricing.go` | ✅ |
 | Настройки водителя | `internal/usecase/recommend.go` + `infrastructure/settings` | ⚠️ статические |
 | Политика озвучки | `internal/usecase/policy.go` | ✅ |
@@ -179,7 +179,9 @@ LLM можно использовать офлайн для генерации �
 | Intent parser (текст → интент) | ✅ |
 | Диспетчер команд (интент → действие + ответ + лог) | ✅ |
 | Применение команд к настройкам/ставке | ✅ в памяти, PostgreSQL позже |
-| WebSocket для симулятора | ❌ |
+| WebSocket для симулятора | ✅ `/ws`, текст |
+| TTS-аудио в WebSocket | ❌ ответы пока текстом |
+| Аудио с микрофона в WebSocket | ❌ |
 | Настройки из PostgreSQL | ❌ |
 | Совет по ставке `P(win)` | ❌ модель есть, не подключена |
 
@@ -188,14 +190,16 @@ LLM можно использовать офлайн для генерации �
 1. ✅ `usecase.Policy` + `LogSpeaker` — очередь и запись `recommend`
    в момент «начала речи».
 2. ✅ `voice/` — Python sidecar: VAD + STT (Vosk) + TTS (Piper).
-3. ⏳ `controller/ws` — события смены и аудио в обе стороны.
-4. ✅ Intent parser — 10 команд без переспрашиваний.
-5. ✅ `usecase.Dispatcher` — команда меняет текущий заказ, настройки,
+3. ✅ Intent parser — 10 команд без переспрашиваний.
+4. ✅ `usecase.Dispatcher` — команда меняет текущий заказ, настройки,
    тихий режим и пишет `command`/`info` в `log.csv`.
-6. `controller/ws` — соединить диспетчер с браузером: `driver.command`,
-   `assistant.phrase`, `session.state`.
-7. `infrastructure/settings/postgres` — настройки водителя.
-8. E2E-замер задержки на реальной смене.
+5. ✅ `controller/ws` — `session.start`, `feed`, `notification`,
+   `driver.command`; ответы `assistant.phrase`, `session.state`,
+   `session.settings`.
+6. TTS-аудио в WebSocket: синтезировать WAV и отдать по `audioUrl`.
+7. Аудио с микрофона: браузер → VAD/STT → `driver.command`.
+8. `infrastructure/settings/postgres` — настройки водителя.
+9. E2E-замер задержки на реальной смене.
 
 ## 8. Связанные документы
 

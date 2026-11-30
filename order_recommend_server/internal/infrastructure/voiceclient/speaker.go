@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"personal-ai-assistant/internal/domain"
 	"personal-ai-assistant/internal/usecase"
 )
 
@@ -19,8 +20,8 @@ func NewTTSSpeaker(client *Client) *TTSSpeaker {
 	return &TTSSpeaker{client: client}
 }
 
-func (s *TTSSpeaker) Speak(ctx context.Context, text string, onStart func(time.Time)) error {
-	speech, err := s.client.Synthesize(ctx, text)
+func (s *TTSSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart func(time.Time)) error {
+	speech, err := s.client.Synthesize(ctx, phrase.Text)
 	if err != nil {
 		return err
 	}

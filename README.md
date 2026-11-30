@@ -21,6 +21,7 @@
 - Go-сервис рекомендаций: Clean Architecture, правило, очередь озвучки.
 - Вертикальный срез: проигрывает смену и пишет `log.csv`.
 - HTTP API: `/healthz` и `/api/replay`.
+- WebSocket `/ws`: лента, уведомления, команды водителя.
 
 ## Запуск
 
@@ -41,10 +42,28 @@ go -C order_recommend_server run ./cmd/server \
     --out output/log_speech.csv
 ```
 
-HTTP API:
+HTTP API и WebSocket симулятора:
 
 ```bash
 go -C order_recommend_server run ./cmd/server --http-addr :8080
+```
+
+- `GET /healthz`, `POST /api/replay` — HTTP;
+- `ws://127.0.0.1:8080/ws` — события смены и команды водителя
+  (`session.start`, `feed`, `notification`, `driver.command`).
+
+Режим (`speech`/`decision`) выбирается в `session.start`, а не флагом
+`--mode`: одна и та же сессия может быть с очередью озвучки или без неё.
+
+Проверка вручную:
+
+```bash
+wscat -c ws://127.0.0.1:8080/ws
+```
+
+```json
+{"type":"session.start","shiftId":40792,"driverId":250,"mode":"decision"}
+{"type":"driver.command","text":"ставь 250","ts":"2025-12-01T00:00:18"}
 ```
 
 Разбор голосовой команды без микрофона (проверка интентов):

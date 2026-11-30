@@ -36,11 +36,11 @@ type fakeSpeaker struct {
 	texts []string
 }
 
-func (s *fakeSpeaker) Speak(_ context.Context, text string, onStart func(time.Time)) error {
+func (s *fakeSpeaker) Speak(_ context.Context, phrase domain.Phrase, onStart func(time.Time)) error {
 	onStart(time.Now())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.texts = append(s.texts, text)
+	s.texts = append(s.texts, phrase.Text)
 	return nil
 }
 
@@ -137,9 +137,9 @@ type blockingSpeaker struct {
 	started chan string
 }
 
-func (s *blockingSpeaker) Speak(ctx context.Context, text string, onStart func(time.Time)) error {
+func (s *blockingSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart func(time.Time)) error {
 	onStart(time.Now())
-	s.started <- text
+	s.started <- phrase.Text
 	<-ctx.Done()
 	return ctx.Err()
 }

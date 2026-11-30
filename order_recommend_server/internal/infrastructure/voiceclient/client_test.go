@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"personal-ai-assistant/internal/domain"
 )
 
 func TestClientSynthesizeAndTranscribe(t *testing.T) {
@@ -76,7 +78,7 @@ func TestTTSSpeakerCallsOnStart(t *testing.T) {
 	started := make(chan time.Time, 1)
 
 	begin := time.Now()
-	err := speaker.Speak(context.Background(), "бери", func(at time.Time) {
+	err := speaker.Speak(context.Background(), domain.Phrase{Text: "бери"}, func(at time.Time) {
 		started <- at
 	})
 	if err != nil {

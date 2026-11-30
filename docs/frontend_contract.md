@@ -188,8 +188,14 @@ export interface ShiftSimulation {
 
 ## 6. WebSocket: события для Recommendation Service
 
+Подключение: `ws://<host>/ws`. Серверная реализация —
+`internal/controller/ws`, запускается вместе с HTTP (`--http-addr`).
+
 Фронт проигрывает смену и на каждом событии отправляет его в сервис.
 Сервис отвечает репликой или молчит.
+
+Сейчас `session.ready.tts = false`: реплики приходят текстом, без
+`audioUrl`. TTS-аудио и микрофон — следующие шаги.
 
 ### Клиент → сервер
 

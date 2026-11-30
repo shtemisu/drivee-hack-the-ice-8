@@ -3,6 +3,8 @@ package speaker
 import (
 	"context"
 	"time"
+
+	"personal-ai-assistant/internal/domain"
 )
 
 // LogSpeaker не издаёт звук: он имитирует длительность фразы и вызывает
@@ -15,7 +17,7 @@ func NewLog(duration time.Duration) *LogSpeaker {
 	return &LogSpeaker{duration: duration}
 }
 
-func (s *LogSpeaker) Speak(ctx context.Context, text string, onStart func(time.Time)) error {
+func (s *LogSpeaker) Speak(ctx context.Context, _ domain.Phrase, onStart func(time.Time)) error {
 	onStart(time.Now())
 
 	if s.duration <= 0 {

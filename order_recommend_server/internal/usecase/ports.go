@@ -54,10 +54,11 @@ type PhraseSink interface {
 	Offer(ctx context.Context, phrase domain.Phrase) error
 }
 
-// Speaker — адаптер к TTS. Пока не используется, но контракт нужен
-// политике озвучки.
+// Speaker — адаптер к TTS. Получает всю фразу, а не только текст:
+// WebSocket-спикеру нужны orderId, action и время события, чтобы
+// отправить фронту assistant.phrase.
 type Speaker interface {
-	Speak(ctx context.Context, text string, onStart func(startedAt time.Time)) error
+	Speak(ctx context.Context, phrase domain.Phrase, onStart func(startedAt time.Time)) error
 }
 
 // ShiftRepository загружает смену из внешнего источника.

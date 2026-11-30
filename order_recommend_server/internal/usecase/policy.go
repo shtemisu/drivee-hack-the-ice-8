@@ -104,7 +104,7 @@ func (p *Policy) Run(ctx context.Context) {
 		p.interrupted = false
 		p.mu.Unlock()
 
-		err := p.speaker.Speak(speakCtx, phrase.Text, func(started time.Time) {
+		err := p.speaker.Speak(speakCtx, phrase, func(started time.Time) {
 			p.mu.Lock()
 			p.currentStart = started
 			p.mu.Unlock()
@@ -115,6 +115,7 @@ func (p *Policy) Run(ctx context.Context) {
 				Action:  phrase.Action,
 				Text:    phrase.Text,
 				RealTS:  started,
+				Bid:     phrase.Bid,
 			})
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -235,6 +236,13 @@ func (p *Policy) SetQuiet(quiet bool) {
 	if !quiet {
 		p.signal()
 	}
+}
+
+// State — снимок политики для session.state в WebSocket.
+func (p *Policy) State() (quiet, speaking bool, queue int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.quiet, p.speaking, len(p.queue)
 }
 
 // Err возвращает последнюю ошибку спикера (например, недоступен TTS).

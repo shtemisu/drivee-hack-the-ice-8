@@ -1,0 +1,204 @@
+package ws
+
+import (
+	"fmt"
+	"time"
+
+	"personal-ai-assistant/internal/domain"
+)
+
+// Форматы времени из контракта фронта.
+const (
+	eventTimeLayout   = "2006-01-02T15:04:05"
+	startedTimeLayout = "2006-01-02T15:04:05.000"
+)
+
+// --- Клиент → сервер -------------------------------------------------
+
+type clientEnvelope struct {
+	Type string `json:"type"`
+}
+
+type startMessage struct {
+	Type     string `json:"type"`
+	ShiftID  int    `json:"shiftId"`
+	DriverID int    `json:"driverId"`
+	Mode     string `json:"mode"`
+}
+
+type feedMessage struct {
+	Type  string    `json:"type"`
+	Event feedEvent `json:"event"`
+}
+
+type feedEvent struct {
+	Type               string      `json:"type"`
+	TS                 string      `json:"ts"`
+	OffsetMs           int64       `json:"offsetMs"`
+	ValidUntilOffsetMs int64       `json:"validUntilOffsetMs"`
+	DriverZone         string      `json:"driverZone"`
+	RadiusM            int         `json:"radiusM"`
+	Offers             []feedOffer `json:"offers"`
+}
+
+type feedOffer struct {
+	OrderID int  `json:"orderId"`
+	PickupM *int `json:"pickupM"`
+}
+
+type notificationMessage struct {
+	Type  string            `json:"type"`
+	Event notificationEvent `json:"event"`
+}
+
+type notificationEvent struct {
+	Type              string `json:"type"`
+	TS                string `json:"ts"`
+	OffsetMs          int64  `json:"offsetMs"`
+	ExpiresAtOffsetMs int64  `json:"expiresAtOffsetMs"`
+	OrderID           int    `json:"orderId"`
+	PickupM           int    `json:"pickupM"`
+	Price             int    `json:"price"`
+	Wave              int    `json:"wave"`
+	DriverZone        string `json:"driverZone"`
+}
+
+type commandMessage struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+	TS   string `json:"ts"`
+}
+
+// --- Сервер → клиент ------------------------------------------------
+
+type readyMessage struct {
+	Type      string                `json:"type"`
+	SessionID string                `json:"sessionId"`
+	TTS       bool                  `json:"tts"`
+	Settings  domain.DriverSettings `json:"settings"`
+}
+
+type phraseMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	OrderID   *int   `json:"orderId"`
+	Action    string `json:"action"`
+	Text      string `json:"text"`
+	Bid       int    `json:"bid"`
+	TS        string `json:"ts"`
+	StartedAt string `json:"startedAt"`
+}
+
+type stateMessage struct {
+	Type     string `json:"type"`
+	Quiet    bool   `json:"quiet"`
+	Speaking bool   `json:"speaking"`
+	Queue    int    `json:"queue"`
+}
+
+type settingsMessage struct {
+	Type      string                `json:"type"`
+	SessionID string                `json:"sessionId"`
+	Settings  domain.DriverSettings `json:"settings"`
+}
+
+type errorMessage struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// --- Преобразования -------------------------------------------------
+
+func feedSnapshot(shiftID, driverID int, event feedEvent) (domain.FeedSnapshot, error) {
+	ts, err := parseEventTime(event.TS)
+	if err != nil {
+		return domain.FeedSnapshot{}, fmt.Errorf("feed ts: %w", err)
+	}
+
+	availableUntil := ts
+	if valid := event.ValidUntilOffsetMs - event.OffsetMs; valid > 0 {
+		availableUntil = ts.Add(time.Duration(valid) * time.Millisecond)
+	}
+
+	offers := make([]domain.Offer, 0, len(event.Offers))
+	for _, offer := range event.Offers {
+		offers = append(offers, domain.Offer{
+			OrderID: offer.OrderID,
+			PickupM: offer.PickupM,
+		})
+	}
+
+	return domain.FeedSnapshot{
+		ShiftID:        shiftID,
+		DriverID:       driverID,
+		TS:             ts,
+		AvailableUntil: availableUntil,
+		DriverZone:     event.DriverZone,
+		RadiusM:        event.RadiusM,
+		Offers:         offers,
+	}, nil
+}
+
+func notification(shiftID, driverID int, event notificationEvent) (domain.Notification, error) {
+	ts, err := parseEventTime(event.TS)
+	if err != nil {
+		return domain.Notification{}, fmt.Errorf("notification ts: %w", err)
+	}
+
+	ttl := time.Duration(event.ExpiresAtOffsetMs-event.OffsetMs) * time.Millisecond
+	if ttl <= 0 {
+		ttl = 10 * time.Second
+	}
+
+	return domain.Notification{
+		ShiftID:    shiftID,
+		DriverID:   driverID,
+		OrderID:    event.OrderID,
+		SentTS:     ts,
+		ExpiresAt:  ts.Add(ttl),
+		DriverZone: event.DriverZone,
+		Price:      event.Price,
+		PickupM:    event.PickupM,
+		Wave:       event.Wave,
+	}, nil
+}
+
+func parseEventTime(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, fmt.Errorf("empty time")
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, nil
+	}
+	parsed, err := time.ParseInLocation(eventTimeLayout, value, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("unsupported time %q", value)
+	}
+	return parsed, nil
+}
+
+func parseOptionalTime(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	return parseEventTime(value)
+}
+
+func settingsView(settings domain.DriverSettings) domain.DriverSettings {
+	// В контракте это массивы, а не null.
+	if settings.IgnoreZones == nil {
+		settings.IgnoreZones = []string{}
+	}
+	if settings.PriorityZones == nil {
+		settings.PriorityZones = []string{}
+	}
+	return settings
+}
+
+func orderIDPointer(orderID int) *int {
+	if orderID == 0 {
+		return nil
+	}
+	return &orderID
+}

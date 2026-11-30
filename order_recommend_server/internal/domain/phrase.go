@@ -18,6 +18,7 @@ type Phrase struct {
 	OrderID        int
 	Text           string
 	Action         Action
+	Bid            int // предложенная ставка, 0 — не советуем
 	EventTS        time.Time
 	AvailableUntil time.Time
 	Rate           float64
