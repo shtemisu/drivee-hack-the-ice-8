@@ -16,29 +16,18 @@ services:
       timeout: 5s
       retries: 10
 
-  migrations:
-    image: ghcr.io/kukymbr/goose-docker:3.24.2
-    container_name: drivee-migrations
-    command: -dir /migrations postgres "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:5432/${POSTGRES_DB}?sslmode=disable" up
-    volumes:
-      - ./driver_settings_server/migrations:/migrations:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
-
-  redis:
-    image: redis:7-alpine
-    container_name: drivee-redis
-    ports:
-      - "${REDIS_PORT}:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: drivee-redis
+  #   ports:
+  #     - "${REDIS_PORT}:6379"
+  #   volumes:
+  #     - redis_data:/data
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 5s
+  #     timeout: 3s
+  #     retries: 10
 
   driver_settings_server:
     build:
@@ -54,10 +43,10 @@ services:
     ports:
       - "${DRIVER_SETTINGS_PORT}:${DRIVER_SETTINGS_PORT}"
     depends_on:
-      migrations:
-        condition: service_completed_successfully
-      redis:
+      postgres:
         condition: service_healthy
+      # redis:
+      #   condition: service_healthy
     restart: unless-stopped
 
   order_recommend_server:
@@ -76,11 +65,11 @@ services:
     ports:
       - "${ORDER_RECOMMEND_PORT}:${ORDER_RECOMMEND_PORT}"
     depends_on:
-      migrations:
-        condition: service_completed_successfully
-      redis:
+      postgres:
         condition: service_healthy
+      # redis:
+      #   condition: service_healthy
     restart: unless-stopped
 
-volumes:
-  redis_data:
+# volumes:
+#   redis_data:

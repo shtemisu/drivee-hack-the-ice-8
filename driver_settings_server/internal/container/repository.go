@@ -1,9 +1,15 @@
 package container
 
-type Repositories struct{}
+import (
+	"driver_server_settings/internal/storage/settings"
+)
 
-func NewRepositories(_ *Infra) *Repositories {
+type Repositories struct {
+	Settings *settings.Repository
+}
+
+func NewRepositories(app *App) *Repositories {
 	return &Repositories{
-		//
+		Settings: settings.New(app.Postgres),
 	}
 }

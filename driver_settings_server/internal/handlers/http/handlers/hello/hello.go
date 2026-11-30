@@ -2,8 +2,6 @@ package hello
 
 import (
 	"context"
-
-	"driver_server_settings/internal/infrastructure/server"
 )
 
 type helloRequest struct {
@@ -11,8 +9,7 @@ type helloRequest struct {
 }
 
 type helloResponse struct {
-	Message   string `json:"message"`
-	RequestID string `json:"requestId,omitempty"`
+	Message string `json:"message"`
 }
 
 func (h *Handler) Hello(ctx context.Context, request helloRequest) (helloResponse, error) {
@@ -21,9 +18,5 @@ func (h *Handler) Hello(ctx context.Context, request helloRequest) (helloRespons
 		return helloResponse{}, err
 	}
 
-	response := helloResponse{
-		Message:   message,
-		RequestID: server.RequestID(ctx),
-	}
-	return response, nil
+	return helloResponse{Message: message}, nil
 }

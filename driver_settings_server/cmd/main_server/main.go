@@ -6,10 +6,10 @@ import (
 	"os/signal"
 	"syscall"
 
+	"driver_server_settings/internal/app/server"
 	"driver_server_settings/internal/config"
 	"driver_server_settings/internal/container"
 	"driver_server_settings/internal/handlers/http/router"
-	"driver_server_settings/internal/infrastructure/server"
 )
 
 func main() {
@@ -22,10 +22,10 @@ func main() {
 func run() error {
 	cfg := config.Load()
 
-	infra := container.NewInfra(cfg)
-	defer infra.Close()
+	app := container.NewApp(cfg)
+	defer app.Close()
 
-	repositories := container.NewRepositories(infra)
+	repositories := container.NewRepositories(app)
 	services := container.NewServices(repositories)
 	handlers := container.NewHandlers(cfg, services)
 	mux := router.New(cfg, handlers.HTTP)

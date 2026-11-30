@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"driver_server_settings/internal/config"
+	"driver_server_settings/internal/domain"
 )
 
 type HandlerFunc[Request any, Response any] func(ctx context.Context, request Request) (Response, error)
@@ -39,7 +40,7 @@ func Bind[Request any, Response any](cfg *config.Config, handler HandlerFunc[Req
 				return
 			}
 
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeHandlerError(w, err)
 			return
 		}
 
@@ -62,7 +63,7 @@ func withRequestHeaders(ctx context.Context, header http.Header) context.Context
 	if requestID == "" {
 		requestID = uuid.NewString()
 	}
-	
+
 	return context.WithValue(ctx, requestIDKey, requestID)
 }
 
@@ -75,6 +76,15 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeHandlerError(w http.ResponseWriter, err error) {
+	if errors.Is(err, domain.ErrInvalidSettings) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeError(w, http.StatusInternalServerError, err.Error())
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
