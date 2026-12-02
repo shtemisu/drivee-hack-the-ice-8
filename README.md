@@ -22,6 +22,7 @@
 - Вертикальный срез: проигрывает смену и пишет `log.csv`.
 - HTTP API: `/healthz` и `/api/replay`.
 - WebSocket `/ws`: лента, уведомления, команды водителя.
+- Фронтенд: `web/app` на React 19 + TypeScript + Vite.
 
 ## Запуск
 
@@ -42,29 +43,46 @@ go -C order_recommend_server run ./cmd/server \
     --out output/log_speech.csv
 ```
 
-HTTP API и WebSocket симулятора:
+HTTP API, WebSocket и голос:
 
 ```bash
-go -C order_recommend_server run ./cmd/server --http-addr :8080
+go -C order_recommend_server run ./cmd/server \
+    --http-addr :8000 \
+    --voice-url http://127.0.0.1:8090
 ```
 
 - `GET /healthz`, `POST /api/replay` — HTTP;
-- `ws://127.0.0.1:8080/ws` — события смены и команды водителя
-  (`session.start`, `feed`, `notification`, `driver.command`).
+- `ws://127.0.0.1:8000/ws` — события смены и команды водителя
+  (`session.start`, `feed`, `notification`, `driver.command`,
+  `audio.command`);
+- `audio.command` принимает WAV/PCM16 в base64, распознаёт через Vosk
+  и отвечает текстом + WAV (`assistant.phrase.audioUrl`).
 
-Режим (`speech`/`decision`) выбирается в `session.start`, а не флагом
-`--mode`: одна и та же сессия может быть с очередью озвучки или без неё.
+Без `--voice-url` работают только текстовые команды.
+Режим (`speech`/`decision`) выбирается в `session.start`: в `speech`
+ответы озвучиваются, в `decision` идут только текстом.
 
 Проверка вручную:
 
 ```bash
-wscat -c ws://127.0.0.1:8080/ws
+wscat -c ws://127.0.0.1:8000/ws
 ```
 
 ```json
 {"type":"session.start","shiftId":40792,"driverId":250,"mode":"decision"}
 {"type":"driver.command","text":"ставь 250","ts":"2025-12-01T00:00:18"}
 ```
+
+Фронтенд (React + TypeScript + Vite):
+
+```bash
+cd web/app
+npm install
+npm run dev
+```
+
+Открыть `http://localhost:5173`. Vite проксирует `/api` и `/ws` на
+`http://127.0.0.1:8000`.
 
 Разбор голосовой команды без микрофона (проверка интентов):
 
@@ -73,8 +91,8 @@ go -C order_recommend_server run ./cmd/intent "ставь четыреста п�
 ```
 
 Диспетчер команд (`internal/usecase/dialogue.go`) применяет интент к
-текущему заказу, настройкам и политике озвучки. Наружу он выйдет через
-WebSocket; пока покрыт юнит-тестами.
+текущему заказу, настройкам и политике озвучки. Через WebSocket он
+работает и с текстовыми, и с голосовыми командами.
 
 Артефакты движка генерируются так:
 

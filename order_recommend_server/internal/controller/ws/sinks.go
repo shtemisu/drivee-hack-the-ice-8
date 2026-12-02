@@ -8,9 +8,9 @@ import (
 	"personal-ai-assistant/internal/usecase"
 )
 
-// wsSpeaker — Speaker для speech-режима. Отправляет assistant.phrase
-// в браузер и ждёт длительность фразы, чтобы политика соблюдала
-// кулдаун. TTS-аудио добавится здесь же: WAV нужно отдать по URL.
+// wsSpeaker — Speaker для speech-режима. Синтезирует фразу в WAV,
+// отправляет assistant.phrase с audioUrl и ждёт длительность, чтобы
+// политика соблюдала кулдаун.
 type wsSpeaker struct {
 	session  *session
 	duration time.Duration
@@ -21,19 +21,25 @@ func (s *wsSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart fun
 		return err
 	}
 
+	audioURL, speechDuration := s.session.synthesize(ctx, phrase.Text)
 	started := s.session.now()
-	if err := s.session.sendPhrase(phrase, started); err != nil {
+
+	if err := s.session.sendPhrase(phrase, started, audioURL); err != nil {
 		return err
 	}
 	if onStart != nil {
 		onStart(started)
 	}
 
-	if s.duration <= 0 {
+	wait := s.duration
+	if speechDuration > 0 {
+		wait = speechDuration
+	}
+	if wait <= 0 {
 		return nil
 	}
 
-	timer := time.NewTimer(s.duration)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
 	select {
@@ -58,7 +64,7 @@ func (s *wsSink) Offer(ctx context.Context, phrase domain.Phrase) error {
 	}
 
 	started := s.session.now()
-	if err := s.session.sendPhrase(phrase, started); err != nil {
+	if err := s.session.sendPhrase(phrase, started, ""); err != nil {
 		return err
 	}
 	return s.session.recordPhrase(ctx, phrase, started)

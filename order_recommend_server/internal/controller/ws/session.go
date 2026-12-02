@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,13 @@ import (
 var errNotStarted = errors.New("session is not started")
 
 const (
-	readLimit    = 2 << 20 // 2 МиБ: снимок ленты с десятками заказов
+	readLimit    = 4 << 20 // 4 МиБ: снимок ленты + base64-аудио
 	writeTimeout = 5 * time.Second
+
+	// Одна голосовая команда — короткая фраза. 1 МиБ аудио
+	// это примерно 30 секунд PCM16 16 кГц mono.
+	maxAudioBytes = 1 << 20
+	voiceTimeout  = 10 * time.Second
 )
 
 type session struct {
@@ -38,6 +44,8 @@ type session struct {
 	policy     *usecase.Policy
 	dispatcher *usecase.Dispatcher
 	speaker    *wsSpeaker
+	voice      Voice
+	tts        bool
 	cancel     context.CancelFunc
 	started    bool
 }
@@ -110,6 +118,13 @@ func (s *session) handle(raw []byte) error {
 		}
 		return s.command(message)
 
+	case "audio.command":
+		var message audioCommandMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			return fmt.Errorf("invalid audio.command: %w", err)
+		}
+		return s.audioCommand(message)
+
 	case "playback.pause", "playback.resume", "playback.speed":
 		// Проигрыванием управляет фронт; сервису эти сообщения не нужны.
 		return nil
@@ -142,6 +157,10 @@ func (s *session) start(message startMessage) error {
 	s.shiftID = shift.ID
 	s.driverID = shift.DriverID
 	s.mode = message.Mode
+	s.voice = s.controller.deps.Voice
+	// Голосом отвечаем только в speech-режиме. В decision-режиме
+	// команды можно распознавать, но ответы идут текстом.
+	s.tts = s.mode == "speech" && s.voice != nil
 
 	runCtx, cancel := context.WithCancel(s.ctx)
 	s.cancel = cancel
@@ -186,7 +205,8 @@ func (s *session) start(message startMessage) error {
 	if err := s.send(readyMessage{
 		Type:      "session.ready",
 		SessionID: s.id,
-		TTS:       false,
+		TTS:       s.tts,
+		STT:       s.voice != nil,
 		Settings:  settingsView(settings),
 	}); err != nil {
 		return err
@@ -229,10 +249,81 @@ func (s *session) command(message commandMessage) error {
 	return handleErr
 }
 
+// audioCommand принимает WAV/PCM16 в base64, распознаёт речь и передаёт
+// текст тому же диспетчеру, что и driver.command.
+func (s *session) audioCommand(message audioCommandMessage) error {
+	if !s.started {
+		return errNotStarted
+	}
+	if s.voice == nil {
+		return errors.New("voice is not configured")
+	}
+	if strings.TrimSpace(message.AudioBase64) == "" {
+		return errors.New("audioBase64 is required")
+	}
+
+	audio, err := base64.StdEncoding.DecodeString(message.AudioBase64)
+	if err != nil {
+		return fmt.Errorf("audioBase64: %w", err)
+	}
+	if len(audio) == 0 {
+		return errors.New("audio is empty")
+	}
+	if len(audio) > maxAudioBytes {
+		return fmt.Errorf("audio is too large: %d bytes, max %d", len(audio), maxAudioBytes)
+	}
+
+	sampleRate := message.SampleRate
+	if sampleRate <= 0 {
+		sampleRate = 16000
+	}
+	if sampleRate > 48000 {
+		return fmt.Errorf("sampleRate %d is too high", sampleRate)
+	}
+
+	eventTS, err := parseOptionalTime(message.TS)
+	if err != nil {
+		return err
+	}
+	if eventTS.IsZero() {
+		eventTS = s.now()
+	}
+
+	voiceCtx, cancel := context.WithTimeout(s.ctx, voiceTimeout)
+	defer cancel()
+
+	transcript, err := s.voice.Transcribe(voiceCtx, audio, sampleRate, true)
+	if err != nil {
+		return fmt.Errorf("voice stt: %w", err)
+	}
+	text := strings.TrimSpace(transcript.Text)
+
+	if err := s.send(transcriptMessage{
+		Type:      "session.transcript",
+		SessionID: s.id,
+		Text:      text,
+		Final:     true,
+		TS:        eventTS.Format(eventTimeLayout),
+		Engine:    transcript.Engine,
+		LatencyMs: transcript.LatencyMs,
+	}); err != nil {
+		return err
+	}
+
+	if text == "" {
+		return s.reply(usecase.CommandResult{Text: "Не расслышал", Speak: true}, eventTS)
+	}
+
+	return s.command(commandMessage{
+		Type: "driver.command",
+		Text: text,
+		TS:   eventTS.Format(eventTimeLayout),
+	})
+}
+
 // reply отправляет ответ на команду. Ответ идёт напрямую, минуя очередь
-// политики: иначе в тихом режиме он бы потерялся. Озвучку ответов
-// подключим вместе с TTS; поле result.Speak говорит, нужна ли она.
-// Пока текст отправляется сразу и read-loop не блокируется.
+// политики: иначе в тихом режиме он бы потерялся. В speech-режиме
+// ответ дополнительно синтезируется в WAV и уходит как data URL.
 func (s *session) reply(result usecase.CommandResult, eventTS time.Time) error {
 	phrase := domain.Phrase{
 		OrderID: result.OrderID,
@@ -242,9 +333,31 @@ func (s *session) reply(result usecase.CommandResult, eventTS time.Time) error {
 		EventTS: eventTS,
 	}
 	if phrase.EventTS.IsZero() {
-		phrase.EventTS = s.controller.deps.Clock.Now()
+		phrase.EventTS = s.now()
 	}
-	return s.sendPhrase(phrase, s.controller.deps.Clock.Now())
+
+	audioURL := ""
+	if result.Speak {
+		audioURL, _ = s.synthesize(s.ctx, phrase.Text)
+	}
+	return s.sendPhrase(phrase, s.now(), audioURL)
+}
+
+// synthesize возвращает data URL с WAV и длительность фразы.
+// Ошибка TTS не ломает ответ: отправляем хотя бы текст.
+func (s *session) synthesize(ctx context.Context, text string) (string, time.Duration) {
+	if !s.tts || s.voice == nil || strings.TrimSpace(text) == "" {
+		return "", 0
+	}
+
+	voiceCtx, cancel := context.WithTimeout(ctx, voiceTimeout)
+	defer cancel()
+
+	speech, err := s.voice.Synthesize(voiceCtx, text)
+	if err != nil || len(speech.WAV) == 0 {
+		return "", 0
+	}
+	return "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(speech.WAV), speech.Duration
 }
 
 func (s *session) now() time.Time {
@@ -261,7 +374,7 @@ func (s *session) sendState() error {
 	})
 }
 
-func (s *session) sendPhrase(phrase domain.Phrase, started time.Time) error {
+func (s *session) sendPhrase(phrase domain.Phrase, started time.Time, audioURL string) error {
 	eventTS := phrase.EventTS
 	if eventTS.IsZero() {
 		eventTS = started
@@ -276,6 +389,7 @@ func (s *session) sendPhrase(phrase domain.Phrase, started time.Time) error {
 		Bid:       phrase.Bid,
 		TS:        eventTS.Format(eventTimeLayout),
 		StartedAt: started.Format(startedTimeLayout),
+		AudioURL:  audioURL,
 	})
 }
 

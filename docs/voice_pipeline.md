@@ -15,8 +15,9 @@
 
 Реализованы оба «мозга» — решение и политика озвучки — Python sidecar
 с Vosk/Piper, Go-клиент к нему, диспетчер команд и WebSocket-контроллер.
-Браузер уже получает рекомендации и ответы на команды текстом; осталось
-отдать в WebSocket TTS-аудио и подключить микрофон.
+Backend уже принимает аудио (`audio.command`), распознаёт его через Vosk,
+отвечает текстом и WAV (`audioUrl`) через Piper. Осталось подключить
+микрофон и проигрывание на стороне браузера.
 
 ## 2. Поток A: ассистент сам предлагает заказ
 
@@ -68,24 +69,24 @@ log.csv  (recommend в момент начала звука)
 ## 3. Поток B: водитель говорит команду
 
 ```text
-Микрофон (WebSocket, PCM 16 кГц)
-        │
+Браузер: микрофон → WAV/PCM16 16 кГц
+        │  audio.command (base64)
         ▼
-VAD (Python voice sidecar)
-        │  конец речи
+Go WebSocket controller
+        │  POST /stt
         ▼
-STT (Python voice sidecar)
+Python voice (VAD + Vosk)
         │  текст
         ▼
-Intent parser (Go)
-        │  {"intent":"bid","order_id":123,"amount":400}
+Go: session.transcript + Intent parser
+        │  {"intent":"bid","amount":400}
         ▼
 Dispatcher (Go usecase)
         │  ставка / пропуск / тихо / настройки / заработок
-        ├──────────────► TTS
+        ├──► POST /tts → Piper → WAV
         │
-        ▼
-log.csv  (command для водителя, info для ответа)
+        ├──► assistant.phrase + audioUrl → браузер играет
+        └──► log.csv (command для водителя, info для ответа)
 ```
 
 Примеры интентов:
@@ -179,9 +180,10 @@ LLM можно использовать офлайн для генерации �
 | Intent parser (текст → интент) | ✅ |
 | Диспетчер команд (интент → действие + ответ + лог) | ✅ |
 | Применение команд к настройкам/ставке | ✅ в памяти, PostgreSQL позже |
-| WebSocket для симулятора | ✅ `/ws`, текст |
-| TTS-аудио в WebSocket | ❌ ответы пока текстом |
-| Аудио с микрофона в WebSocket | ❌ |
+| WebSocket для симулятора | ✅ `/ws` |
+| TTS-аудио в WebSocket | ✅ `assistant.phrase.audioUrl` |
+| Аудио с микрофона в WebSocket | ✅ `audio.command` → `session.transcript` |
+| Микрофон и проигрывание в браузере | ❌ фронт ещё не подключён |
 | Настройки из PostgreSQL | ❌ |
 | Совет по ставке `P(win)` | ❌ модель есть, не подключена |
 
@@ -196,10 +198,12 @@ LLM можно использовать офлайн для генерации �
 5. ✅ `controller/ws` — `session.start`, `feed`, `notification`,
    `driver.command`; ответы `assistant.phrase`, `session.state`,
    `session.settings`.
-6. TTS-аудио в WebSocket: синтезировать WAV и отдать по `audioUrl`.
-7. Аудио с микрофона: браузер → VAD/STT → `driver.command`.
-8. `infrastructure/settings/postgres` — настройки водителя.
-9. E2E-замер задержки на реальной смене.
+6. ✅ `audio.command` — base64 WAV → Vosk → диспетчер →
+   `session.transcript` + `assistant.phrase`.
+7. ✅ TTS-аудио в WebSocket — `assistant.phrase.audioUrl` (data URL).
+8. ❌ Браузер: микрофон → PCM16/WAV и проигрывание `audioUrl`.
+9. `infrastructure/settings/postgres` — настройки водителя.
+10. E2E-замер задержки на реальной смене.
 
 ## 8. Связанные документы
 

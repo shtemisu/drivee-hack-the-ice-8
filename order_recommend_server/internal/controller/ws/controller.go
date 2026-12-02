@@ -3,6 +3,7 @@
 package ws
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -10,8 +11,16 @@ import (
 	"github.com/gorilla/websocket"
 
 	"personal-ai-assistant/internal/domain"
+	"personal-ai-assistant/internal/infrastructure/voiceclient"
 	"personal-ai-assistant/internal/usecase"
 )
+
+// Voice — то, что WebSocket-контроллеру нужно от Python voice-сервиса:
+// распознать звук и синтезировать ответ.
+type Voice interface {
+	Transcribe(ctx context.Context, audio []byte, sampleRate int, vad bool) (voiceclient.Transcript, error)
+	Synthesize(ctx context.Context, text string) (voiceclient.Speech, error)
+}
 
 // Deps — то, что контроллеру нужно для создания сессии.
 type Deps struct {
@@ -20,6 +29,9 @@ type Deps struct {
 	Settings   usecase.SettingsStore
 	Recorder   usecase.Recorder
 	Clock      usecase.Clock
+
+	// Voice необязателен: без него работают только текстовые команды.
+	Voice Voice
 
 	// PhraseDuration — сколько «звучит» фраза без TTS. Ноль = 800 мс.
 	PhraseDuration time.Duration

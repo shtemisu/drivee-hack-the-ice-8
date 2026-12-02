@@ -194,8 +194,13 @@ export interface ShiftSimulation {
 Фронт проигрывает смену и на каждом событии отправляет его в сервис.
 Сервис отвечает репликой или молчит.
 
-Сейчас `session.ready.tts = false`: реплики приходят текстом, без
-`audioUrl`. TTS-аудио и микрофон — следующие шаги.
+`session.ready` говорит, что доступно:
+
+- `stt: true` — сервис умеет распознавать `audio.command`;
+- `tts: true` — в `assistant.phrase` будет `audioUrl` с WAV.
+
+В `decision`-режиме `tts = false`: команды распознаются, но ответы идут
+только текстом.
 
 ### Клиент → сервер
 
@@ -210,6 +215,12 @@ type ClientMessage =
   | { type: "feed"; event: FeedEvent }
   | { type: "notification"; event: NotificationEvent }
   | { type: "driver.command"; text: string; ts: string }
+  | {
+      type: "audio.command";
+      audioBase64: string; // WAV или PCM16 mono, лучше 16 кГц
+      sampleRate: number;  // 16000, если не уверен
+      ts: string;
+    }
   | { type: "playback.pause" }
   | { type: "playback.resume" }
   | { type: "playback.speed"; speed: number };
@@ -231,7 +242,8 @@ type ServerMessage =
   | {
       type: "session.ready";
       sessionId: string;
-      tts: boolean; // false — только текст, без аудио
+      tts: boolean; // true — в assistant.phrase будет audioUrl
+      stt: boolean; // true — можно отправлять audio.command
       settings: DriverSettingsView;
     }
   | {
@@ -243,7 +255,17 @@ type ServerMessage =
       bid: number;       // 0, пока не советуем ставку
       ts: string;        // время события
       startedAt: string; // реальное время начала речи
-      audioUrl?: string; // если TTS включён
+      audioUrl?: string; // data:audio/wav;base64,... если tts = true
+    }
+  | {
+      // Что услышал Vosk. Пустой text — ассистент ответит «Не расслышал».
+      type: "session.transcript";
+      sessionId: string;
+      text: string;
+      final: boolean;
+      ts: string;
+      engine?: string;   // "vosk"
+      latencyMs?: number; // 230 и т.п.
     }
   | {
       type: "session.state";
@@ -288,6 +310,32 @@ type ServerMessage =
 активного заказа нет). `bid` заполняется для команды «ставь». Команды
 «тихо»/«говори» дополнительно меняют `session.state.quiet`, а команды
 настроек — присылают `session.settings`.
+
+### Аудио
+
+`audio.command`:
+
+- принимает WAV или сырой PCM16 mono;
+- лучше 16 кГц;
+- `audioBase64` — обычный base64 без `data:`-префикса;
+- максимум 1 МиБ аудио (примерно 30 секунд).
+
+Порядок ответа:
+
+```text
+session.transcript  — что услышали
+assistant.phrase    — что ответил ассистент (с audioUrl, если tts)
+session.state       — состояние озвучки
+session.settings    — если команда меняла настройки
+```
+
+`assistant.phrase.audioUrl` — это data URL:
+
+```text
+data:audio/wav;base64,UklGR...
+```
+
+Браузер может сразу передать его в `new Audio(audioUrl)`.
 
 ## 7. Экраны и данные для дизайнера
 

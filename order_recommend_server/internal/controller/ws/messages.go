@@ -69,12 +69,20 @@ type commandMessage struct {
 	TS   string `json:"ts"`
 }
 
+type audioCommandMessage struct {
+	Type        string `json:"type"`
+	AudioBase64 string `json:"audioBase64"`
+	SampleRate  int    `json:"sampleRate"`
+	TS          string `json:"ts"`
+}
+
 // --- Сервер → клиент ------------------------------------------------
 
 type readyMessage struct {
 	Type      string                `json:"type"`
 	SessionID string                `json:"sessionId"`
 	TTS       bool                  `json:"tts"`
+	STT       bool                  `json:"stt"`
 	Settings  domain.DriverSettings `json:"settings"`
 }
 
@@ -87,6 +95,17 @@ type phraseMessage struct {
 	Bid       int    `json:"bid"`
 	TS        string `json:"ts"`
 	StartedAt string `json:"startedAt"`
+	AudioURL  string `json:"audioUrl,omitempty"`
+}
+
+type transcriptMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	Text      string `json:"text"`
+	Final     bool   `json:"final"`
+	TS        string `json:"ts"`
+	Engine    string `json:"engine,omitempty"`
+	LatencyMs int    `json:"latencyMs,omitempty"`
 }
 
 type stateMessage struct {

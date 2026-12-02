@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"personal-ai-assistant/internal/domain"
 	"personal-ai-assistant/internal/infrastructure/settings"
+	"personal-ai-assistant/internal/infrastructure/voiceclient"
 	"personal-ai-assistant/internal/usecase"
 )
 
@@ -59,6 +61,7 @@ type testMessage struct {
 	Type      string                `json:"type"`
 	SessionID string                `json:"sessionId"`
 	TTS       bool                  `json:"tts"`
+	STT       bool                  `json:"stt"`
 	Settings  domain.DriverSettings `json:"settings"`
 	OrderID   *int                  `json:"orderId"`
 	Action    string                `json:"action"`
@@ -66,6 +69,10 @@ type testMessage struct {
 	Bid       int                   `json:"bid"`
 	TS        string                `json:"ts"`
 	StartedAt string                `json:"startedAt"`
+	AudioURL  string                `json:"audioUrl"`
+	Final     bool                  `json:"final"`
+	Engine    string                `json:"engine"`
+	LatencyMs int                   `json:"latencyMs"`
 	Quiet     bool                  `json:"quiet"`
 	Speaking  bool                  `json:"speaking"`
 	Queue     int                   `json:"queue"`
@@ -73,26 +80,67 @@ type testMessage struct {
 	Message   string                `json:"message"`
 }
 
+type fakeVoice struct {
+	transcript voiceclient.Transcript
+	speech     voiceclient.Speech
+	err        error
+
+	mu            sync.Mutex
+	audio         []byte
+	sampleRate    int
+	vad           bool
+	synthesizedTo string
+}
+
+func (v *fakeVoice) Transcribe(
+	_ context.Context, audio []byte, sampleRate int, vad bool,
+) (voiceclient.Transcript, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.audio = append([]byte(nil), audio...)
+	v.sampleRate = sampleRate
+	v.vad = vad
+	return v.transcript, v.err
+}
+
+func (v *fakeVoice) Synthesize(_ context.Context, text string) (voiceclient.Speech, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.synthesizedTo = text
+	return v.speech, v.err
+}
+
 type fixture struct {
 	server   *httptest.Server
 	conn     *websocket.Conn
 	store    *settings.Memory
 	recorder *testRecorder
+	voice    *fakeVoice
 }
 
 func newFixture(t *testing.T, shift domain.Shift) *fixture {
 	t.Helper()
+	return newFixtureWithVoice(t, shift, nil)
+}
+
+func newFixtureWithVoice(t *testing.T, shift domain.Shift, voice *fakeVoice) *fixture {
+	t.Helper()
 
 	recorder := &testRecorder{}
 	store := settings.NewMemory()
-	controller, err := New(Deps{
+	deps := Deps{
 		Repository:     testRepo{shift: shift},
 		Model:          testModel{},
 		Settings:       store,
 		Recorder:       recorder,
 		Clock:          testClock{},
 		PhraseDuration: 10 * time.Millisecond,
-	})
+	}
+	if voice != nil {
+		deps.Voice = voice
+	}
+
+	controller, err := New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +158,13 @@ func newFixture(t *testing.T, shift domain.Shift) *fixture {
 		server.Close()
 	})
 
-	return &fixture{server: server, conn: conn, store: store, recorder: recorder}
+	return &fixture{
+		server:   server,
+		conn:     conn,
+		store:    store,
+		recorder: recorder,
+		voice:    voice,
+	}
 }
 
 func (f *fixture) send(t *testing.T, value any) {
@@ -135,7 +189,7 @@ func (f *fixture) read(t *testing.T) testMessage {
 	return message
 }
 
-func (f *fixture) start(t *testing.T, mode string) {
+func (f *fixture) start(t *testing.T, mode string) testMessage {
 	t.Helper()
 	f.send(t, map[string]any{
 		"type":     "session.start",
@@ -145,10 +199,7 @@ func (f *fixture) start(t *testing.T, mode string) {
 	})
 
 	ready := f.read(t)
-	if ready.Type != "session.ready" {
-		t.Fatalf("ready: %+v", ready)
-	}
-	if ready.SessionID != "s-40792" || ready.TTS {
+	if ready.Type != "session.ready" || ready.SessionID != "s-40792" {
 		t.Fatalf("ready: %+v", ready)
 	}
 
@@ -156,6 +207,7 @@ func (f *fixture) start(t *testing.T, mode string) {
 	if state.Type != "session.state" || state.Quiet {
 		t.Fatalf("state: %+v", state)
 	}
+	return ready
 }
 
 func testShift() domain.Shift {
@@ -406,6 +458,145 @@ func TestErrors(t *testing.T) {
 	message = f.read(t)
 	if message.Type != "error" || !strings.Contains(message.Message, "does not own") {
 		t.Fatalf("error: %+v", message)
+	}
+}
+
+func TestAudioCommandSpeech(t *testing.T) {
+	voice := &fakeVoice{
+		transcript: voiceclient.Transcript{
+			Text:      "только от 400",
+			Engine:    "fake",
+			LatencyMs: 123,
+		},
+		speech: voiceclient.Speech{
+			WAV:      []byte("RIFF-fake-wav"),
+			Duration: 10 * time.Millisecond,
+		},
+	}
+	f := newFixtureWithVoice(t, testShift(), voice)
+
+	ready := f.start(t, "speech")
+	if !ready.STT || !ready.TTS {
+		t.Fatalf("ready: %+v", ready)
+	}
+
+	audio := []byte("fake-audio-bytes")
+	f.send(t, map[string]any{
+		"type":        "audio.command",
+		"audioBase64": base64.StdEncoding.EncodeToString(audio),
+		"sampleRate":  16000,
+		"ts":          "2025-12-01T00:00:20",
+	})
+
+	transcript := f.read(t)
+	if transcript.Type != "session.transcript" || transcript.Text != "только от 400" {
+		t.Fatalf("transcript: %+v", transcript)
+	}
+	if !transcript.Final || transcript.Engine != "fake" || transcript.LatencyMs != 123 {
+		t.Fatalf("transcript: %+v", transcript)
+	}
+
+	reply := f.read(t)
+	if reply.Type != "assistant.phrase" || reply.Text != "Минимум 400 ₽" {
+		t.Fatalf("reply: %+v", reply)
+	}
+	if !strings.HasPrefix(reply.AudioURL, "data:audio/wav;base64,") {
+		t.Fatalf("audio url: %q", reply.AudioURL)
+	}
+
+	state := f.read(t)
+	if state.Type != "session.state" {
+		t.Fatalf("state: %+v", state)
+	}
+
+	settingsMessage := f.read(t)
+	if settingsMessage.Type != "session.settings" || settingsMessage.Settings.MinPrice != 400 {
+		t.Fatalf("settings: %+v", settingsMessage)
+	}
+
+	voice.mu.Lock()
+	defer voice.mu.Unlock()
+	if string(voice.audio) != string(audio) {
+		t.Fatalf("audio sent to voice: %q", voice.audio)
+	}
+	if voice.sampleRate != 16000 || !voice.vad {
+		t.Fatalf("sample rate=%d vad=%v", voice.sampleRate, voice.vad)
+	}
+	if voice.synthesizedTo != "Минимум 400 ₽" {
+		t.Fatalf("synthesized text: %q", voice.synthesizedTo)
+	}
+}
+
+func TestAudioCommandEmptyTranscript(t *testing.T) {
+	voice := &fakeVoice{
+		transcript: voiceclient.Transcript{Text: "  "},
+		speech:     voiceclient.Speech{WAV: []byte("wav"), Duration: time.Millisecond},
+	}
+	f := newFixtureWithVoice(t, testShift(), voice)
+	f.start(t, "speech")
+
+	f.send(t, map[string]any{
+		"type":        "audio.command",
+		"audioBase64": base64.StdEncoding.EncodeToString([]byte("audio")),
+		"ts":          "2025-12-01T00:00:20",
+	})
+
+	transcript := f.read(t)
+	if transcript.Type != "session.transcript" || transcript.Text != "" {
+		t.Fatalf("transcript: %+v", transcript)
+	}
+
+	reply := f.read(t)
+	if reply.Type != "assistant.phrase" || reply.Text != "Не расслышал" {
+		t.Fatalf("reply: %+v", reply)
+	}
+	if reply.AudioURL == "" {
+		t.Fatal("expected audio for reply")
+	}
+	if records := f.recorder.snapshot(); len(records) != 0 {
+		t.Fatalf("empty transcript must not log a command: %+v", records)
+	}
+}
+
+func TestAudioCommandWithoutVoice(t *testing.T) {
+	f := newFixture(t, testShift())
+	f.start(t, "decision")
+
+	f.send(t, map[string]any{
+		"type":        "audio.command",
+		"audioBase64": base64.StdEncoding.EncodeToString([]byte("audio")),
+	})
+
+	message := f.read(t)
+	if message.Type != "error" || !strings.Contains(message.Message, "voice is not configured") {
+		t.Fatalf("error: %+v", message)
+	}
+}
+
+func TestAudioCommandDecisionModeTextOnly(t *testing.T) {
+	voice := &fakeVoice{
+		transcript: voiceclient.Transcript{Text: "только от 400"},
+		speech:     voiceclient.Speech{WAV: []byte("wav")},
+	}
+	f := newFixtureWithVoice(t, testShift(), voice)
+
+	ready := f.start(t, "decision")
+	if !ready.STT || ready.TTS {
+		t.Fatalf("ready: %+v", ready)
+	}
+
+	f.send(t, map[string]any{
+		"type":        "audio.command",
+		"audioBase64": base64.StdEncoding.EncodeToString([]byte("audio")),
+	})
+
+	_ = f.read(t) // transcript
+	reply := f.read(t)
+	if reply.Text != "Минимум 400 ₽" {
+		t.Fatalf("reply: %+v", reply)
+	}
+	if reply.AudioURL != "" {
+		t.Fatalf("decision mode must not send audio: %+v", reply)
 	}
 }
 

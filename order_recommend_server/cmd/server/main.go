@@ -62,12 +62,18 @@ func run() error {
 
 	clockService := clock.New()
 
+	// Один клиент к Python voice: /stt для команд и /tts для ответов.
+	var voiceClient *voiceclient.Client
+	if *voiceURL != "" {
+		voiceClient = voiceclient.New(*voiceURL)
+	}
+
 	var sink usecase.PhraseSink
 	var policy *usecase.Policy
 	if *mode == "speech" {
 		var speechEngine usecase.Speaker
-		if *voiceURL != "" {
-			speechEngine = voiceclient.NewTTSSpeaker(voiceclient.New(*voiceURL))
+		if voiceClient != nil {
+			speechEngine = voiceclient.NewTTSSpeaker(voiceClient)
 		} else {
 			speechEngine = logspeaker.NewLog(800 * time.Millisecond)
 		}
@@ -85,13 +91,20 @@ func run() error {
 	replay := usecase.NewReplay(repository, recommend)
 
 	if *httpAddr != "" {
-		wsController, err := wsapi.New(wsapi.Deps{
+		wsDeps := wsapi.Deps{
 			Repository: repository,
 			Model:      model,
 			Settings:   settingsStore,
 			Recorder:   logRecorder,
 			Clock:      clockService,
-		})
+		}
+		// Не кладём typed nil в интерфейс: иначе Voice != nil,
+		// и audio.command упадёт на nil-клиенте.
+		if voiceClient != nil {
+			wsDeps.Voice = voiceClient
+		}
+
+		wsController, err := wsapi.New(wsDeps)
 		if err != nil {
 			return err
 		}
