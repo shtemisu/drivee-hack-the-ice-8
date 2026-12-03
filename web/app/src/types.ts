@@ -110,6 +110,9 @@ export interface PhraseMessage {
   bid: number;
   // Откуда пришла рекомендация: лента или смарт-уведомление.
   source?: "feed" | "notification";
+  // Минимальная цена, устраивающая водителя, и шанс выигрыша.
+  reservation?: number;
+  winChance?: number;
   ts: string;
   startedAt: string;
   audioUrl?: string;
@@ -131,7 +134,13 @@ export interface RecommendStats {
   recommendedFeed: number;
   recommendedNotification: number;
   profitableFiltered: number;
-  profitableAlmost: number;
+  profitableBelowReservation: number;
+}
+
+export interface PhraseMeta {
+  source?: "feed" | "notification";
+  reservation?: number;
+  winChance?: number;
 }
 
 export interface StatsMessage {

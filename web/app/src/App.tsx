@@ -18,6 +18,7 @@ import type {
   DriverSettingsView,
   LogEntry,
   PhraseMessage,
+  PhraseMeta,
   TimelineEvent,
 } from "./types";
 
@@ -83,7 +84,7 @@ export default function App() {
   });
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
   const [durations, setDurations] = useState<Record<string, number>>({});
-  const [sources, setSources] = useState<Record<string, string>>({});
+  const [phraseMeta, setPhraseMeta] = useState<Record<string, PhraseMeta>>({});
   const pendingDriverRef = useRef<{ ts: string; durationMs: number } | null>(null);
 
   const sendEventRef = useRef<(event: TimelineEvent) => void>(() => {});
@@ -235,18 +236,23 @@ export default function App() {
     );
   }, [assistant.phrase]);
 
-  // Источник рекомендации приходит только по WebSocket; в CSV его нет,
-  // чтобы не ломать формат кейса. Храним по ключу «ts + order_id».
+  // Источник, минимальная цена и шанс выигрыша приходят только по
+  // WebSocket; в CSV их нет, чтобы не ломать формат кейса.
   useEffect(() => {
     const phrase = assistant.phrase;
-    const source = phrase?.source;
-    if (!phrase?.orderId || !source) {
+    if (!phrase?.orderId) {
+      return;
+    }
+    const meta: PhraseMeta = {
+      source: phrase.source,
+      reservation: phrase.reservation,
+      winChance: phrase.winChance,
+    };
+    if (!meta.source && meta.reservation === undefined && meta.winChance === undefined) {
       return;
     }
     const key = `assistant|${phrase.ts.replace("T", " ")}|${phrase.orderId}`;
-    setSources((current) =>
-      current[key] === source ? current : { ...current, [key]: source },
-    );
+    setPhraseMeta((current) => ({ ...current, [key]: meta }));
   }, [assistant.phrase]);
 
   // Длительность записи водителя привязываем к распознанному тексту:
@@ -658,7 +664,7 @@ export default function App() {
         <LogPanel
           entries={logEntries}
           durations={durations}
-          sources={sources}
+          meta={phraseMeta}
           stats={assistant.stats}
           onClose={() => setShowLogs(false)}
         />

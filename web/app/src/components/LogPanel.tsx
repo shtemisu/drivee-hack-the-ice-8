@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
-import type { LogEntry, RecommendStats } from "../types";
+import type { LogEntry, PhraseMeta, RecommendStats } from "../types";
 
 type Props = {
   entries: LogEntry[];
   durations: Record<string, number>;
-  sources: Record<string, string>;
+  meta: Record<string, PhraseMeta>;
   stats?: RecommendStats;
   onClose: () => void;
 };
@@ -31,21 +31,21 @@ export function entryDuration(
   return durations[`driver|${entry.ts}|${entry.text}`];
 }
 
-export function entrySource(
+export function entryMeta(
   entry: LogEntry,
-  sources: Record<string, string>,
-): string | undefined {
+  meta: Record<string, PhraseMeta>,
+): PhraseMeta | undefined {
   if (entry.speaker !== "assistant") {
     return undefined;
   }
-  return sources[`assistant|${entry.ts}|${entry.orderId}`];
+  return meta[`assistant|${entry.ts}|${entry.orderId}`];
 }
 
 function formatSeconds(ms: number) {
   return `${(ms / 1000).toFixed(1)} с`;
 }
 
-export function LogPanel({ entries, durations, sources, stats, onClose }: Props) {
+export function LogPanel({ entries, durations, meta, stats, onClose }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
 
   const speech = useMemo(() => {
@@ -111,8 +111,8 @@ export function LogPanel({ entries, durations, sources, stats, onClose }: Props)
           <b>{value(stats?.profitable)}</b>
         </div>
         <div className="logs__summary-row">
-          <span>из них почти</span>
-          <b>{value(stats?.profitableAlmost)}</b>
+          <span>не прошли по цене водителя</span>
+          <b>{value(stats?.profitableBelowReservation)}</b>
           <span>отсеяно настройками</span>
           <b>{value(stats?.profitableFiltered)}</b>
         </div>
@@ -128,9 +128,9 @@ export function LogPanel({ entries, durations, sources, stats, onClose }: Props)
           <b>{formatSeconds(speech.driverMs)}</b>
         </div>
         <p className="logs__note">
-          «Выгодные по формуле» — все заказы, прошедшие глобальное правило.
-          В рекомендации попадают озвученные; остальные выгодные стали «почти»
-          или отсеяны личными настройками.
+          «Выгодные по формуле» — все заказы, где цена пассажира покрывает
+          минимум водителя. В рекомендации попадают озвученные; остальные
+          не прошли по цене или отсеяны личными настройками.
         </p>
         {speech.timedAssistant < speech.assistantCount && (
           <p className="logs__note">Часть фраз помощника была без озвучки — длительность не учитывается.</p>
@@ -157,7 +157,8 @@ export function LogPanel({ entries, durations, sources, stats, onClose }: Props)
             )}
             {entries.map((entry, index) => {
               const duration = entryDuration(entry, durations);
-              const source = entrySource(entry, sources);
+              const info = entryMeta(entry, meta);
+              const source = info?.source;
               return (
                 <tr key={`${entry.realTs}-${entry.orderId}-${index}`}>
                   <td className="logs-table__time">{entry.ts.slice(11, 19)}</td>
@@ -181,6 +182,12 @@ export function LogPanel({ entries, durations, sources, stats, onClose }: Props)
                     <p className="logs-meta">
                       {entry.orderId > 0 && <span>Заказ {entry.orderId}</span>}
                       {entry.bid > 0 && <span>Ставка {entry.bid} ₽</span>}
+                      {info?.reservation !== undefined && (
+                        <span>Минимум водителя {info.reservation} ₽</span>
+                      )}
+                      {info?.winChance !== undefined && (
+                        <span>Шанс выиграть {Math.round(info.winChance * 100)}%</span>
+                      )}
                       <span>
                         {duration !== undefined ? formatSeconds(duration) : "Речь без аудио"}
                       </span>

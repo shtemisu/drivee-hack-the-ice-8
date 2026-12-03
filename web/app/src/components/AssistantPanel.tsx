@@ -87,6 +87,14 @@ export function AssistantPanel({
         {recommendation.action === "bid" && (
           <p className="assistant__suggest">Станет выгодным</p>
         )}
+        {recommendation.winChance !== undefined && (
+          <p className="assistant__suggest">
+            Шанс выиграть ~{Math.round(recommendation.winChance * 100)}%
+            {recommendation.reservation !== undefined
+              ? ` · минимум водителя ${recommendation.reservation} ₽`
+              : ""}
+          </p>
+        )}
       </div>
     );
   } else if (phrase && phrase.action !== "recommend" && phrase.action !== "bid") {

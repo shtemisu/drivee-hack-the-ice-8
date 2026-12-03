@@ -29,6 +29,8 @@ type Phrase struct {
 	Action         Action
 	Bid            int    // предложенная ставка, 0 — не советуем
 	Source         string // feed | notification — откуда пришёл заказ
+	Reservation    int    // минимальная цена, устраивающая водителя
+	WinChance      float64
 	EventTS        time.Time
 	AvailableUntil time.Time
 	Rate           float64

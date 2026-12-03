@@ -106,10 +106,12 @@ type phraseMessage struct {
 	Text      string `json:"text"`
 	Bid       int    `json:"bid"`
 	// Source — feed | notification. Заполняется для рекомендаций.
-	Source    string `json:"source,omitempty"`
-	TS        string `json:"ts"`
-	StartedAt string `json:"startedAt"`
-	AudioURL  string `json:"audioUrl,omitempty"`
+	Source      string  `json:"source,omitempty"`
+	Reservation int     `json:"reservation,omitempty"`
+	WinChance   float64 `json:"winChance,omitempty"`
+	TS          string  `json:"ts"`
+	StartedAt   string  `json:"startedAt"`
+	AudioURL    string  `json:"audioUrl,omitempty"`
 }
 
 type statsMessage struct {

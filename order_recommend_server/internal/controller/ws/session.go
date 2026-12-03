@@ -582,16 +582,18 @@ func (s *session) sendPhrase(phrase domain.Phrase, started time.Time, audioURL s
 	}
 
 	return s.send(phraseMessage{
-		Type:      "assistant.phrase",
-		SessionID: s.id,
-		OrderID:   orderIDPointer(phrase.OrderID),
-		Action:    string(phrase.Action),
-		Text:      phrase.Text,
-		Bid:       phrase.Bid,
-		Source:    phrase.Source,
-		TS:        eventTS.Format(eventTimeLayout),
-		StartedAt: started.Format(startedTimeLayout),
-		AudioURL:  audioURL,
+		Type:        "assistant.phrase",
+		SessionID:   s.id,
+		OrderID:     orderIDPointer(phrase.OrderID),
+		Action:      string(phrase.Action),
+		Text:        phrase.Text,
+		Bid:         phrase.Bid,
+		Source:      phrase.Source,
+		Reservation: phrase.Reservation,
+		WinChance:   phrase.WinChance,
+		TS:          eventTS.Format(eventTimeLayout),
+		StartedAt:   started.Format(startedTimeLayout),
+		AudioURL:    audioURL,
 	})
 }
 

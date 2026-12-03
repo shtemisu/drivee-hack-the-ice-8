@@ -260,8 +260,10 @@ type ServerMessage =
       orderId: number | null;
       action: "recommend" | "bid" | "announce" | "info" | "advice";
       text: string;
-      bid: number;       // 0, пока не советуем ставку
+      bid: number;       // ставка водителя (обычно цена пассажира)
       source?: "feed" | "notification"; // откуда пришёл заказ
+      reservation?: number; // минимальная цена, устраивающая водителя
+      winChance?: number;   // 0..1, исторический шанс выиграть
       ts: string;        // время события
       startedAt: string; // реальное время начала речи
       audioUrl?: string; // data:audio/wav;base64,... если tts = true
