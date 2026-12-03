@@ -95,6 +95,7 @@ export type ClientMessage =
       ts: string;
       finishedAtMs?: number;
       auto?: boolean;
+      orderId?: number;
     }
   | { type: "settings.update"; settings: DriverSettingsView }
   | { type: "playback.pause" }

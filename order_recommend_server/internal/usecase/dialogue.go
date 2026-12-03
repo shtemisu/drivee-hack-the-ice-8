@@ -161,7 +161,7 @@ func (d *Dispatcher) HandleAt(
 		Speaker: "assistant",
 		OrderID: result.OrderID,
 		Action:  domain.ActionInfo,
-		Text:    result.Text,
+		Text:    result.Speech,
 		Bid:     result.Bid,
 		RealTS:  realTS,
 	}); err != nil {
@@ -247,6 +247,23 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		result.Bid = amount
 		result.Text = fmt.Sprintf("Ставлю %d ₽", amount)
 		result.Speech = fmt.Sprintf("Ставка %d %s", amount, rublesWord(amount))
+		return result, nil
+
+	case intent.ResetPrefs:
+		settings, err := d.updateSettings(ctx, func(s *domain.DriverSettings) {
+			voice := s.VoiceEnabled
+			goal := s.DailyEarningsGoal
+			*s = domain.DefaultDriverSettings()
+			s.VoiceEnabled = voice
+			s.DailyEarningsGoal = goal
+		})
+		if err != nil {
+			result.Text = "Не сохранил"
+			return result, err
+		}
+		result.Settings = &settings
+		result.Text = "Сбросил условия"
+		result.Speech = "Сбросил условия."
 		return result, nil
 
 	case intent.SetMinPrice:

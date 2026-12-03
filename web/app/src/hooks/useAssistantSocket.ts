@@ -213,7 +213,13 @@ export function useAssistantSocket(
   );
 
   const sendAudio = useCallback(
-    (audioBase64: string, sampleRate = 16000, finishedAtMs?: number, auto = false) => {
+    (
+      audioBase64: string,
+      sampleRate = 16000,
+      finishedAtMs?: number,
+      auto = false,
+      orderId?: number,
+    ) => {
       const ts = shiftTimestamp(shiftRef.current, offsetRef.current);
       send({
         type: "audio.command",
@@ -222,6 +228,7 @@ export function useAssistantSocket(
         ts,
         finishedAtMs,
         auto,
+        orderId,
       });
       return ts;
     },

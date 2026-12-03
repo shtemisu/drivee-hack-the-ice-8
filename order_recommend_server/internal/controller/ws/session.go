@@ -365,6 +365,11 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 	if message.FinishedAtMs > 0 {
 		spokenAt = time.UnixMilli(message.FinishedAtMs)
 	}
+	// Команда относится к заказу, который был активен, когда водитель
+	// начал говорить, а не к тому, что успел прийти за время речи.
+	if message.OrderID > 0 {
+		s.recommend.SetLastOrder(s.shiftID, message.OrderID)
+	}
 	return s.commandAt(commandMessage{
 		Type: "driver.command",
 		Text: text,
@@ -602,12 +607,16 @@ func (s *session) recordPhrase(ctx context.Context, phrase domain.Phrase, starte
 	if recorder == nil {
 		return nil
 	}
+	text := phrase.Speech
+	if text == "" {
+		text = phrase.Text
+	}
 	return recorder.Record(ctx, usecase.Record{
 		TS:      phrase.EventTS,
 		Speaker: "assistant",
 		OrderID: phrase.OrderID,
 		Action:  phrase.Action,
-		Text:    phrase.Text,
+		Text:    text,
 		RealTS:  started,
 		Bid:     phrase.Bid,
 	})

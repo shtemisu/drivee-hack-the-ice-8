@@ -7,6 +7,7 @@ type Props = {
   meta: Record<string, PhraseMeta>;
   stats?: RecommendStats;
   onClose: () => void;
+  onClear: () => void;
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -45,7 +46,7 @@ function formatSeconds(ms: number) {
   return `${(ms / 1000).toFixed(1)} с`;
 }
 
-export function LogPanel({ entries, durations, meta, stats, onClose }: Props) {
+export function LogPanel({ entries, durations, meta, stats, onClose, onClear }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
 
   const speech = useMemo(() => {
@@ -96,9 +97,14 @@ export function LogPanel({ entries, durations, meta, stats, onClose }: Props) {
           <h2>Логи смены</h2>
           <p>Тот же log.csv, который уходит на оценку</p>
         </div>
-        <button className="logs__close" type="button" aria-label="Закрыть логи" onClick={onClose}>
-          ×
-        </button>
+        <div className="logs__head-actions">
+          <button className="logs__clear" type="button" onClick={onClear}>
+            Очистить
+          </button>
+          <button className="logs__close" type="button" aria-label="Закрыть логи" onClick={onClose}>
+            ×
+          </button>
+        </div>
       </header>
 
       <div className="logs__summary">

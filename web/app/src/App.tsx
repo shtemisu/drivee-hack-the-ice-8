@@ -51,9 +51,9 @@ function withGoal(settings: DriverSettingsView | undefined, goal: number): Drive
   };
 }
 
+// Полуфинал требует реальное время и никакого ускорения.
 function defaultSpeed() {
-  const value = Number(new URLSearchParams(window.location.search).get("speed"));
-  return Number.isFinite(value) && value > 0 ? value : 4;
+  return 1;
 }
 
 function defaultMode(): "speech" | "decision" {
@@ -71,6 +71,7 @@ export default function App() {
   const [speed] = useState(defaultSpeed);
   const [mode] = useState(defaultMode);
   const [setupStep, setSetupStep] = useState<"greeting" | "goal" | null>("greeting");
+  const [playbackStarted, setPlaybackStarted] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [goalDraft, setGoalDraft] = useState(10000);
   const [recommendation, setRecommendation] = useState<PhraseMessage>();
@@ -86,6 +87,7 @@ export default function App() {
   const [durations, setDurations] = useState<Record<string, number>>({});
   const [phraseMeta, setPhraseMeta] = useState<Record<string, PhraseMeta>>({});
   const pendingDriverRef = useRef<{ ts: string; durationMs: number } | null>(null);
+  const listenOrderRef = useRef<number | null>(null);
 
   const sendEventRef = useRef<(event: TimelineEvent) => void>(() => {});
   const setupDoneRef = useRef(false);
@@ -110,7 +112,15 @@ export default function App() {
   const assistant = useAssistantSocket(playback.simulation, mode, playback.offsetMs);
   const microphone = useMicrophone(
     (audioBase64, sampleRate, finishedAtMs, durationMs, auto) => {
-      const ts = assistant.sendAudio(audioBase64, sampleRate, finishedAtMs, auto);
+      const target = listenOrderRef.current ?? undefined;
+      listenOrderRef.current = null;
+      const ts = assistant.sendAudio(
+        audioBase64,
+        sampleRate,
+        finishedAtMs,
+        auto,
+        target,
+      );
       pendingDriverRef.current = { ts, durationMs };
     },
   );
@@ -123,14 +133,6 @@ export default function App() {
   useEffect(() => {
     setupDoneRef.current = setupStep === null;
   }, [setupStep]);
-
-  useEffect(() => {
-    if (assistant.connection === "open" && !showSettings) {
-      playback.resume();
-    } else {
-      playback.pause();
-    }
-  }, [assistant.connection, showSettings, playback.pause, playback.resume]);
 
   useEffect(() => {
     const goal = assistant.settings?.dailyEarningsGoal;
@@ -181,15 +183,7 @@ export default function App() {
       }
     }
 
-    // Даём водителю время прочитать и нажать кнопку.
-    if (phrase.action === "recommend" || phrase.action === "bid") {
-      playback.pause();
-    } else if (phrase.action === "info") {
-      // Даём прочитать ответ на команду, потом продолжаем ленту.
-      const timer = window.setTimeout(() => playback.resume(), 3000);
-      return () => window.clearTimeout(timer);
-    }
-  }, [assistant.phrase, assistant.settings?.voiceEnabled, playback.pause, playback.resume]);
+  }, [assistant.phrase, assistant.settings?.voiceEnabled]);
 
   const hideRecommendation = useCallback((target: PhraseMessage) => {
     if (recommendationRef.current?.startedAt !== target.startedAt) {
@@ -210,14 +204,6 @@ export default function App() {
       setBestBid(0);
     }, 340);
   }, []);
-
-  useEffect(() => {
-    if (!assistant.error) {
-      return;
-    }
-    const timer = window.setTimeout(() => playback.resume(), 2000);
-    return () => window.clearTimeout(timer);
-  }, [assistant.error, playback.resume]);
 
   // Длительность фразы помощника берём из WAV, который он реально
   // произнёс. Если голос выключен, аудио нет — в панели будет «—».
@@ -324,6 +310,7 @@ export default function App() {
       return;
     }
     autoListenPhraseRef.current = phrase;
+    listenOrderRef.current = phrase.orderId ?? null;
     void microphone.start(true);
   }, [
     action,
@@ -394,32 +381,15 @@ export default function App() {
 
   // Рекомендованный заказ показываем даже если лента уже успела уехать
   // вперёд: иначе в логе рекомендация есть, а в интерфейсе карточки нет.
-  const orders = useMemo(() => {
-    const visible = playback.simulation
-      ? buildVisibleOrders(playback.simulation, playback.feed, bestOrderId, bestBid)
-      : [];
-
-    // Рекомендованный заказ всегда поднимаем наверх: иначе он мог оказаться
-    // ниже видимой области, и казалось, что выгодный заказ не появился.
-    const base = recommendationOrder
-      ? [
-          recommendationOrder,
-          ...visible.filter((order) => order.id !== recommendationOrder.id),
-        ]
-      : visible;
-
-    if (notificationOrder && !base.some((order) => order.id === notificationOrder.id)) {
-      return [notificationOrder, ...base];
-    }
-    return base;
-  }, [
-    playback.simulation,
-    playback.feed,
-    bestOrderId,
-    bestBid,
-    recommendationOrder,
-    notificationOrder,
-  ]);
+  // Лента — ровно как в записи, без перестановок. Рекомендация
+  // показывается в панели ассистента, уведомление — баннером.
+  const orders = useMemo(
+    () =>
+      playback.simulation
+        ? buildVisibleOrders(playback.simulation, playback.feed, bestOrderId, bestBid)
+        : [],
+    [playback.simulation, playback.feed, bestOrderId, bestBid],
+  );
 
   const bestOrder = orders.find((order) => order.id === String(bestOrderId));
   const selectedOrder = orders.find((order) => order.id === selectedId);
@@ -512,13 +482,24 @@ export default function App() {
 
   const handleMicStart = useCallback(() => {
     assistant.stopAudio();
-    playback.pause();
+    listenOrderRef.current = actionOrder ? Number(actionOrder.id) : null;
     void microphone.start();
-  }, [assistant, microphone.start, playback.pause]);
+  }, [actionOrder, assistant, microphone.start]);
 
   const handleMicStop = useCallback(() => {
     microphone.stop();
   }, [microphone.stop]);
+
+  const clearLog = useCallback(async () => {
+    try {
+      const response = await fetch("/api/log/reset", { method: "POST" });
+      if (response.ok) {
+        setLogEntries([]);
+      }
+    } catch {
+      // Следующий poll покажет актуальное состояние.
+    }
+  }, []);
 
   const openSettings = useCallback(() => {
     microphone.cancel();
@@ -536,13 +517,17 @@ export default function App() {
   const finishSetup = useCallback(
     (goal: number) => {
       assistant.updateSettings(withGoal(assistant.settings, goal));
-      if (playback.feed) {
-        assistant.sendEvent(playback.feed);
-      }
       setSetupStep(null);
     },
-    [assistant, playback.feed],
+    [assistant],
   );
+
+  // Полуфинал: смена стартует ровно с начала и только по кнопке.
+  const startShift = useCallback(() => {
+    setupDoneRef.current = true;
+    setPlaybackStarted(true);
+    playback.restart();
+  }, [playback.restart]);
 
   return (
     <div className="app-shell">
@@ -632,6 +617,30 @@ export default function App() {
         />
       )}
 
+      {setupStep === null && !playbackStarted && !showSettings && (
+        <div className="start-screen" role="dialog" aria-modal="true" aria-label="Начать смену">
+          <div className="start-screen__card">
+            <p className="start-screen__eyebrow">Смена загружена</p>
+            <h2>Готовы начать?</h2>
+            <p className="start-screen__text">
+              Лента и уведомления пойдут с начала, в реальном времени.
+              После старта пауз не будет.
+            </p>
+            <button
+              className="btn btn--primary"
+              type="button"
+              disabled={!playback.simulation || assistant.connection !== "open"}
+              onClick={startShift}
+            >
+              Начать смену
+            </button>
+            {(!playback.simulation || assistant.connection !== "open") && (
+              <p className="start-screen__hint">Загружаем смену и подключаем ассистента…</p>
+            )}
+          </div>
+        </div>
+      )}
+
       {showSettings && (
         <SettingsPanel
           settings={assistant.settings}
@@ -667,6 +676,7 @@ export default function App() {
           meta={phraseMeta}
           stats={assistant.stats}
           onClose={() => setShowLogs(false)}
+          onClear={clearLog}
         />
       )}
     </div>

@@ -81,6 +81,9 @@ type audioCommandMessage struct {
 	// Auto — микрофон включился сам после рекомендации. В этом режиме
 	// принимаем только ответ по заказу, а не случайно услышанные настройки.
 	Auto bool `json:"auto"`
+	// OrderID — заказ, к которому относится голосовая команда. Фиксирует
+	// цель на момент начала речи, даже если лента успела уйти вперёд.
+	OrderID int `json:"orderId,omitempty"`
 }
 
 type settingsUpdateMessage struct {

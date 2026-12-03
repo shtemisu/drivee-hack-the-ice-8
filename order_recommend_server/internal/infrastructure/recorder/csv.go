@@ -49,6 +49,25 @@ func NewCSV(path string) (*CSV, error) {
 	return &CSV{path: path}, nil
 }
 
+// Reset очищает лог перед новым прогоном смены.
+func (c *CSV) Reset() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	file, err := os.Create(c.path)
+	if err != nil {
+		return fmt.Errorf("reset log file: %w", err)
+	}
+	defer file.Close()
+
+	writer := csv.NewWriter(file)
+	if err := writer.Write([]string{"ts", "speaker", "order_id", "action", "bid", "text", "real_ts"}); err != nil {
+		return fmt.Errorf("write log header: %w", err)
+	}
+	writer.Flush()
+	return writer.Error()
+}
+
 func (c *CSV) Record(ctx context.Context, record usecase.Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -79,13 +98,25 @@ func (c *CSV) Record(ctx context.Context, record usecase.Record) error {
 		action = domain.ActionInfo
 	}
 
+	// В формате кейса пустые значения — пустые ячейки, а не нули.
+	orderID := ""
+	if record.OrderID > 0 {
+		orderID = strconv.Itoa(record.OrderID)
+	}
+	bid := ""
+	// Ставка пишется, только если она прозвучала. У recommend в тексте
+	// цена пассажира, а не ставка водителя, поэтому bid пустой.
+	if record.Bid > 0 && (action == domain.ActionCommand || action == domain.ActionInfo) {
+		bid = strconv.Itoa(record.Bid)
+	}
+
 	writer := csv.NewWriter(file)
 	row := []string{
 		record.TS.Format(dateTime),
 		speaker,
-		strconv.Itoa(record.OrderID),
+		orderID,
 		string(action),
-		strconv.Itoa(record.Bid),
+		bid,
 		record.Text,
 		record.RealTS.Format(dateTimeMilli),
 	}

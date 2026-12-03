@@ -434,7 +434,7 @@ func TestDispatcherLogsCommandAndResponse(t *testing.T) {
 
 	response := records[1]
 	if response.Speaker != "assistant" || response.Action != domain.ActionInfo ||
-		response.Text != "Ставлю 450 ₽" || response.OrderID != 1 {
+		response.Text != "Ставка 450 рублей" || response.OrderID != 1 {
 		t.Fatalf("response record: %+v", response)
 	}
 }

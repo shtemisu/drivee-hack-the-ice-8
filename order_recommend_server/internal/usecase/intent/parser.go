@@ -21,6 +21,7 @@ const (
 	SetDesiredEarnings Type = "prefs.desired_earnings"
 	SetDailyGoal       Type = "prefs.daily_goal"
 	IgnoreZone         Type = "prefs.ignore_zone"
+	ResetPrefs         Type = "prefs.reset"
 	Earnings           Type = "earnings"
 	Quiet              Type = "quiet"
 	Speak              Type = "speak"
@@ -90,6 +91,11 @@ func Parse(raw string) Intent {
 	case strings.Contains(text, "сколько") &&
 		(strings.Contains(text, "заработал") || strings.Contains(text, "заработок")):
 		result.Type = Earnings
+		return result
+
+	case hasAny(text, "сбрось", "сбросить", "отмени условия", "отменить условия",
+		"верни настройки", "верни как было", "убери условия", "очисти настройки"):
+		result.Type = ResetPrefs
 		return result
 
 	case hasAny(text, "хочу заработать", "цель на смену", "цель на сегодня"):

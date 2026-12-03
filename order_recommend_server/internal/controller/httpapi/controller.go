@@ -19,6 +19,12 @@ type Controller struct {
 	replay         *usecase.Replay
 	simulationsDir string
 	logPath        string
+	resetLog       func() error
+}
+
+// SetLogReset позволяет очистить log.csv перед новым прогоном смены.
+func (c *Controller) SetLogReset(reset func() error) {
+	c.resetLog = reset
 }
 
 // New создаёт HTTP-контроллер. simulationsDir — каталог с JSON,
@@ -40,6 +46,7 @@ func (c *Controller) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shifts", c.listShifts)
 	mux.HandleFunc("GET /api/shifts/{shiftID}/simulation", c.shiftSimulation)
 	mux.HandleFunc("GET /api/log", c.logEntries)
+	mux.HandleFunc("POST /api/log/reset", c.resetLogEntries)
 	return mux
 }
 
@@ -197,6 +204,18 @@ func (c *Controller) logEntries(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, logResponse{Entries: entries})
+}
+
+func (c *Controller) resetLogEntries(w http.ResponseWriter, r *http.Request) {
+	if c.resetLog == nil {
+		writeError(w, http.StatusNotFound, "log reset is not configured")
+		return
+	}
+	if err := c.resetLog(); err != nil {
+		writeError(w, http.StatusInternalServerError, "reset log: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -109,11 +109,15 @@ func (p *Policy) Run(ctx context.Context) {
 			p.currentStart = started
 			p.mu.Unlock()
 
+			text := phrase.Speech
+			if text == "" {
+				text = phrase.Text
+			}
 			_ = p.recorder.Record(speakCtx, Record{
 				TS:      phrase.EventTS,
 				OrderID: phrase.OrderID,
 				Action:  phrase.Action,
-				Text:    phrase.Text,
+				Text:    text,
 				RealTS:  started,
 				Bid:     phrase.Bid,
 			})

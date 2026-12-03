@@ -107,6 +107,25 @@ button:disabled {
   font-size: 11px;
 }
 
+.logs__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logs__clear {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #eceef1;
+  color: #4b5563;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.logs__clear:hover {
+  background: #e1e4e8;
+}
+
 .logs__close {
   display: grid;
   place-items: center;
@@ -837,6 +856,60 @@ button:disabled {
 .route-btn svg {
   width: 20px;
   height: 20px;
+}
+
+/* ---------- старт смены ---------- */
+
+.start-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(30, 30, 30, 0.62);
+}
+
+.start-screen__card {
+  width: min(100%, 393px);
+  padding: 26px 22px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--bg);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.4);
+  text-align: center;
+}
+
+.start-screen__eyebrow {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.start-screen__card h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+.start-screen__text {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.start-screen__card .btn {
+  width: 100%;
+}
+
+.start-screen__hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* ---------- предсменная настройка ---------- */
