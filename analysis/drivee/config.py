@@ -44,6 +44,8 @@ DEFAULTS: dict = {
         "max_pickup_m": 30000,
         "max_snapshot_age_s": 1800,
         "min_samples": 100,
+        # Для калибровки берём выборку ставок, чтобы не джойнить всю ленту
+        "max_bid_samples": 100000,
         # Запасные коэффициенты, если данных для калибровки не хватило:
         # 120 с на маневры + ~22.5 км/ч по прямой до подачи
         "default_intercept_s": 120.0,
@@ -59,12 +61,23 @@ DEFAULTS: dict = {
         "max_idle_s": 2700.0,
         # "orders" | "orders_plus_cancelled" — что считать спросом в слоте
         "demand_mode": "orders",
+        # Кого считать конкурентами за заказ:
+        #   "feed"  — drivers_in_feed (у кого зона была в ленте);
+        #   "bids"  — drivers_with_bids (кто реально ставил);
+        #   "blend" — смесь с весом idle_blend_feed_weight для feed.
+        "idle_driver_mode": "bids",
+        "idle_blend_feed_weight": 0.5,
         # Группы фолбэка — от точной к грубой
         "min_group_days": 3,
     },
     "reference": {
         # Медианы «цена за км/мин» по (зона, слот), считаются leave-one-date-out
         "min_group_rows": 10,
+    },
+    "dataset": {
+        # Максимум строк при загрузке dataset.parquet для лейблов/модели.
+        # 0 = все строки. На 49 млн экспозиций имеет смысл 5–10 млн.
+        "max_rows": 0,
     },
     "features": {
         # Если trip_duration_s нет — оценка по расстоянию и этой скорости
@@ -92,6 +105,8 @@ DEFAULTS: dict = {
     },
     "model": {
         "train_frac": 0.70,
+        # Доля train-дней для внутренней валидации при выборе порога
+        "val_frac": 0.20,
         "min_train_rows": 200,
         # Потолок строк для обучения: 16M экспозиций в pandas не влезают в 3.5 ГБ
         "max_rows": 500000,

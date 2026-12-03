@@ -41,3 +41,20 @@ PLAN.md
 # .dirs
 .claude
 data
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated assistant logs and local output
+log.csv
+output/
+
+# Voice models and local venv
+voice/.venv/
+voice/models/
+
+# Frontend
+web/app/node_modules/
+web/app/dist/
+web/app/.vite/

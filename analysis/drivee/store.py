@@ -24,8 +24,15 @@ def ensure_dataset(
     path = dataset_parquet_path(cfg)
     if path.exists() and not force:
         safe = str(path).replace("'", "''")
+        # На больших данных полный parquet не влезает в память. dataset.max_rows
+        # ограничивает выборку (0 = все строки). Доли классов сохраняются.
+        max_rows = int(cfg.get("dataset", {}).get("max_rows") or 0)
+        sample_sql = (
+            f"USING SAMPLE {max_rows} ROWS (reservoir, 42)" if max_rows > 0 else ""
+        )
         con.execute(
-            f"CREATE OR REPLACE TABLE dataset AS SELECT * FROM read_parquet('{safe}')"
+            f"CREATE OR REPLACE TABLE dataset AS "
+            f"SELECT * FROM read_parquet('{safe}') {sample_sql}"
         )
         return {"source": "parquet", "calibration": calibration.load_calibration(Path(cfg["_out_dir"]))}
 

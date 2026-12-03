@@ -4,6 +4,9 @@ PLAN.md 7.1: в ленте и уведомлениях ``pickup_m`` — расс
 в ставках ``pickup_m`` — по дорогам, ``pickup_s`` — фактическое время подачи.
 Напрямую сравнивать нельзя, нужен коэффициент.
 
+Важно: feed_presence здесь — не вся лента, а только снимки для выборки
+ставок (``calibration.max_bid_samples``). Это удешевляет джойн.
+
 Делаем две вещи:
   1. Регрессия ``pickup_s ~ pickup_m_direct`` -> intercept + slope (Huber,
      устойчива к выбросам).
@@ -28,15 +31,84 @@ from .config import save_json
 
 
 def build_samples(con: duckdb.DuckDBPyConnection, cfg: dict) -> int:
-    """Собирает пары (прямое расстояние, время подачи, дорожное расстояние)."""
+    """Собирает пары (прямое расстояние, время подачи, дорожное расстояние).
+
+    Чтобы не тащить всю ленту, для калибровки берём выборку ставок из ленты
+    (``calibration.max_bid_samples``): коэффициентов регрессии это не меняет,
+    а объём join'а с снимками падает на порядок.
+    """
     cal = cfg["calibration"]
     min_s = int(cal["min_pickup_s"])
     max_s = int(cal["max_pickup_s"])
     max_m = int(cal["max_pickup_m"])
     max_age = int(cal["max_snapshot_age_s"])
+    max_bids = int(cal.get("max_bid_samples", 100_000))
 
-    # ASOF JOIN: для каждой ставки берем последний снимок ленты до bid_ts,
-    # в котором этот заказ был виден. Это честное «что видел водитель».
+    # Фильтруем ставки, затем берём репрезентативную выборку
+    con.execute(
+        f"""
+CREATE OR REPLACE TABLE bid_feed_keys AS
+SELECT * FROM (
+    SELECT
+        shift_id,
+        order_id,
+        bid_ts,
+        driver_id,
+        source,
+        pickup_m AS pickup_m_road,
+        pickup_s
+    FROM bids
+    WHERE source = 'feed'
+      AND bid_ts IS NOT NULL
+      AND order_id IS NOT NULL
+      AND pickup_s IS NOT NULL
+      AND pickup_m IS NOT NULL
+      AND pickup_s BETWEEN {min_s} AND {max_s}
+      AND pickup_m BETWEEN 1 AND {max_m}
+) USING SAMPLE {max_bids} ROWS (reservoir, 42)
+"""
+    )
+
+    # Для каждой ставки — последний снимок ленты до bid_ts, где заказ виден.
+    # pickup_m — параллельный order_ids список, поэтому достаём по позиции.
+    con.execute(
+        f"""
+CREATE OR REPLACE TABLE feed_presence AS
+WITH cand AS (
+    SELECT
+        b.shift_id,
+        b.order_id,
+        b.bid_ts,
+        fs.ts,
+        TRY_CAST(
+            trim(
+                list_extract(
+                    string_split(fs.pickup_m, ';'),
+                    list_position(string_split(fs.order_ids, ';'), b.order_id)
+                )
+            ) AS INTEGER
+        ) AS pickup_m_direct
+    FROM bid_feed_keys AS b
+    JOIN feed_snapshots AS fs
+      ON fs.shift_id = b.shift_id
+     AND fs.ts <= b.bid_ts
+     AND list_contains(string_split(fs.order_ids, ';'), b.order_id)
+    WHERE fs.pickup_m IS NOT NULL
+      AND date_diff('second', fs.ts, b.bid_ts) <= {max_age}
+)
+SELECT shift_id, order_id, bid_ts, ts, pickup_m_direct
+FROM (
+    SELECT
+        *,
+        row_number() OVER (
+            PARTITION BY shift_id, order_id, bid_ts ORDER BY ts DESC
+        ) AS rn
+    FROM cand
+)
+WHERE rn = 1
+"""
+    )
+
     con.execute(
         f"""
 CREATE OR REPLACE TABLE pickup_samples AS
@@ -46,25 +118,18 @@ SELECT
     b.driver_id,
     b.bid_ts,
     b.source,
-    b.pickup_m AS pickup_m_road,
+    b.pickup_m_road,
     b.pickup_s,
     p.pickup_m_direct,
     p.ts AS snapshot_ts,
     date_diff('second', p.ts, b.bid_ts) AS snapshot_age_s
-FROM bids AS b
-ASOF LEFT JOIN feed_presence AS p
-    ON b.shift_id = p.shift_id
-   AND b.order_id = p.order_id
-   AND b.bid_ts >= p.ts
-WHERE b.source = 'feed'
-  AND b.pickup_s IS NOT NULL
-  AND b.pickup_m IS NOT NULL
-  AND b.pickup_s BETWEEN {min_s} AND {max_s}
-  AND b.pickup_m BETWEEN 1 AND {max_m}
-  AND b.pickup_m_direct IS NOT NULL
-  AND b.pickup_m_direct > 0
-  AND p.ts IS NOT NULL
-  AND date_diff('second', p.ts, b.bid_ts) <= {max_age}
+FROM bid_feed_keys AS b
+JOIN feed_presence AS p
+  ON b.shift_id = p.shift_id
+ AND b.order_id = p.order_id
+ AND b.bid_ts = p.bid_ts
+WHERE p.pickup_m_direct IS NOT NULL
+  AND p.pickup_m_direct > 0
 """
     )
     return con.execute("SELECT count(*) FROM pickup_samples").fetchone()[0]
@@ -101,7 +166,8 @@ def _fit_bins(df: pd.DataFrame, max_m: int) -> list[dict]:
 
 def fit(con: duckdb.DuckDBPyConnection, cfg: dict) -> dict:
     cal = cfg["calibration"]
-    n = con.execute("SELECT count(*) FROM pickup_samples").fetchone()[0]
+    # build_samples создаёт таблицу pickup_samples; нужна feed_presence из exposures
+    n = build_samples(con, cfg)
 
     intercept = float(cal["default_intercept_s"])
     slope = float(cal["default_slope_s_per_m"])

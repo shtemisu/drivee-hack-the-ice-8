@@ -20,8 +20,17 @@ from .features import FEATURES, TRAIN_FILTER
 from .metrics import best_threshold, metrics_from_counts, roc_auc, threshold_sweep
 
 
-def load_frame(con: duckdb.DuckDBPyConnection, label_col: str) -> pd.DataFrame:
+def load_frame(
+    con: duckdb.DuckDBPyConnection, cfg: dict, label_col: str
+) -> pd.DataFrame:
     columns = ", ".join(f'"{column}"' for column in FEATURES)
+    # На реальных данных строк десятки миллионов: в pandas они не влезают.
+    # max_rows в конфиге ограничивает обучающую выборку (резервуарная выборка
+    # сохраняет доли классов). 0/NULL — без ограничения.
+    max_rows = int(cfg["model"].get("max_rows") or 0)
+    sample_sql = (
+        f"USING SAMPLE {max_rows} ROWS (reservoir, 42)" if max_rows > 0 else ""
+    )
     df = con.execute(
         f"""
 SELECT
@@ -33,6 +42,7 @@ SELECT
     rate_threshold
 FROM dataset_labeled
 WHERE {TRAIN_FILTER} AND {label_col} IS NOT NULL
+{sample_sql}
 """
     ).df()
     return df
@@ -116,7 +126,7 @@ def _simple_tree(train: pd.DataFrame, cfg: dict) -> str | None:
 
 def train(con: duckdb.DuckDBPyConnection, cfg: dict, label_col: str = "label_experienced") -> dict:
     model_cfg = cfg["model"]
-    df = load_frame(con, label_col)
+    df = load_frame(con, cfg, label_col)
 
     split = con.execute("SELECT test_from FROM split_info").fetchone()
     test_from = split[0] if split else None
@@ -127,6 +137,8 @@ def train(con: duckdb.DuckDBPyConnection, cfg: dict, label_col: str = "label_exp
         return {"skipped": "в лейбле только один класс", "positives": int(df["y"].sum())}
 
     if test_from is not None:
+        # pandas 3 не сравнивает datetime64 с datetime.date — приводим к Timestamp
+        test_from = pd.Timestamp(test_from)
         train_df = df[df["order_date"] < test_from]
         test_df = df[df["order_date"] >= test_from]
     else:
@@ -140,12 +152,35 @@ def train(con: duckdb.DuckDBPyConnection, cfg: dict, label_col: str = "label_exp
     if train_df["y"].nunique() < 2 or test_df["y"].nunique() < 2:
         return {"skipped": "в train или holdout один класс"}
 
-    model, backend = _fit_classifier(train_df, cfg)
+    # Порог выбираем на внутренней валидации по датам, а не на train:
+    # иначе переобученная модель даёт порог, который не переносится на новые дни.
+    val_frac = float(model_cfg.get("val_frac", 0.2))
+    train_dates = sorted(pd.to_datetime(train_df["order_date"].dropna().unique()))
+    val_from = None
+    if len(train_dates) >= 3:
+        n_val = max(1, int(round(len(train_dates) * val_frac)))
+        val_from = pd.Timestamp(train_dates[-n_val])
+        fit_df = train_df[train_df["order_date"] < val_from]
+        val_df = train_df[train_df["order_date"] >= val_from]
+    else:
+        shuffled = train_df.sample(frac=1.0, random_state=0)
+        cut = int(len(shuffled) * (1.0 - val_frac))
+        fit_df, val_df = shuffled.iloc[:cut], shuffled.iloc[cut:]
 
-    train_score = model.predict_proba(train_df[FEATURES])[:, 1]
+    if (
+        len(fit_df) < int(model_cfg["min_train_rows"])
+        or fit_df["y"].nunique() < 2
+        or val_df["y"].nunique() < 2
+    ):
+        fit_df, val_df, val_from = train_df, train_df, None
+
+    model, backend = _fit_classifier(fit_df, cfg)
+
+    fit_score = model.predict_proba(fit_df[FEATURES])[:, 1]
+    val_score = model.predict_proba(val_df[FEATURES])[:, 1]
     test_score = model.predict_proba(test_df[FEATURES])[:, 1]
 
-    chosen = best_threshold(train_df["y"].to_numpy(), train_score)
+    chosen = best_threshold(val_df["y"].to_numpy(), val_score)
     threshold = chosen["threshold"] if chosen else 0.5
 
     test_pred = (test_score >= threshold).astype(int)
@@ -157,14 +192,18 @@ def train(con: duckdb.DuckDBPyConnection, cfg: dict, label_col: str = "label_exp
     return {
         "backend": backend,
         "label": label_col,
-        "rows_train": int(len(train_df)),
+        "rows_train": int(len(fit_df)),
+        "rows_val": int(len(val_df)),
         "rows_test": int(len(test_df)),
-        "positives_train": int(train_df["y"].sum()),
+        "val_from": None if val_from is None else str(val_from.date()),
+        "positives_train": int(fit_df["y"].sum()),
+        "positives_val": int(val_df["y"].sum()),
         "positives_test": int(test_df["y"].sum()),
-        "auc_train": roc_auc(train_df["y"].to_numpy(), train_score),
+        "auc_train": roc_auc(fit_df["y"].to_numpy(), fit_score),
+        "auc_val": roc_auc(val_df["y"].to_numpy(), val_score),
         "auc_test": roc_auc(test_df["y"].to_numpy(), test_score),
         "chosen_threshold": None if chosen is None else float(chosen["threshold"]),
-        "threshold_selected_on_train": chosen,
+        "threshold_selected_on_validation": chosen,
         "test_metrics_at_chosen": metrics_from_counts(tp, fp, fn, tn),
         "test_sweep": threshold_sweep(
             test_df["y"].to_numpy(), test_score, [0.3, 0.4, 0.5, 0.6, 0.7]

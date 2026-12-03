@@ -56,6 +56,21 @@ def _build_lodo(con: duckdb.DuckDBPyConnection, keys: list[str], out: str, cfg: 
     else:
         demand_expr = "coalesce(orders, 0)"
 
+    # Кого считать конкурентами за заказ.
+    # drivers_in_feed — «у кого зона была в ленте» (по описанию кейса),
+    # drivers_with_bids — кто реально ставил (активная конкуренция).
+    driver_mode = baseline.get("idle_driver_mode", "bids")
+    feed_weight = float(baseline.get("idle_blend_feed_weight", 0.5))
+    if driver_mode == "feed":
+        driver_expr = "CAST(drivers_in_feed AS DOUBLE)"
+    elif driver_mode == "blend":
+        driver_expr = (
+            f"({feed_weight:.4f} * CAST(drivers_in_feed AS DOUBLE) "
+            f"+ {1.0 - feed_weight:.4f} * CAST(drivers_with_bids AS DOUBLE))"
+        )
+    else:  # bids
+        driver_expr = "CAST(drivers_with_bids AS DOUBLE)"
+
     con.execute(
         f"""
 CREATE OR REPLACE TABLE "{out}" AS
@@ -115,7 +130,7 @@ SELECT
     CASE WHEN orders > 0 THEN price_value / orders END AS avg_price,
     least(
         greatest(
-            {SLOT_SECONDS}.0 * (CAST(drivers_in_feed AS DOUBLE) / NULLIF(n_days_excl, 0))
+            {SLOT_SECONDS}.0 * (({driver_expr}) / NULLIF(n_days_excl, 0))
               / greatest(
                     ({demand_expr})::DOUBLE / NULLIF(n_days_excl, 0),
                     1.0

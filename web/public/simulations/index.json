@@ -1,0 +1,13 @@
+[
+  {
+    "shiftId": 40792,
+    "driverId": 250,
+    "shiftStart": "2025-12-01T00:00:00",
+    "shiftEnd": "2025-12-01T00:47:08",
+    "durationS": 2828,
+    "feedEvents": 567,
+    "notificationEvents": 25,
+    "ordersCount": 825,
+    "hasFinalSegment": true
+  }
+]

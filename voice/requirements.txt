@@ -1,0 +1,16 @@
+# Базовый сервис работает на стандартной библиотеке Python.
+# Для реальных движков:
+vosk>=0.3.45
+piper-tts>=1.8.0
+
+# Нормализация чисел для TTS: Silero не проговаривает цифры.
+num2words>=0.5.13
+# Нужен только Silero TTS (загружает модель через torch.hub).
+omegaconf>=2.3
+
+# torch для Silero ставится отдельно CPU-сборкой:
+#   pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2"
+# В Docker это делает voice/Dockerfile.
+
+# Альтернативный STT (тяжелее, точнее):
+# faster-whisper>=1.0.0
