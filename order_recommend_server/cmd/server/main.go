@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -18,8 +20,10 @@ import (
 	"personal-ai-assistant/internal/infrastructure/artifacts"
 	"personal-ai-assistant/internal/infrastructure/clock"
 	"personal-ai-assistant/internal/infrastructure/csvsource"
+	"personal-ai-assistant/internal/infrastructure/demand"
 	"personal-ai-assistant/internal/infrastructure/recorder"
 	"personal-ai-assistant/internal/infrastructure/settings"
+	"personal-ai-assistant/internal/infrastructure/simsource"
 	logspeaker "personal-ai-assistant/internal/infrastructure/speaker"
 	"personal-ai-assistant/internal/infrastructure/voiceclient"
 	"personal-ai-assistant/internal/usecase"
@@ -41,6 +45,8 @@ func run() error {
 	mode := flag.String("mode", "decision", "decision or speech (CLI mode)")
 	voiceURL := flag.String("voice-url", os.Getenv("VOICE_URL"),
 		"voice sidecar base URL; empty = LogSpeaker")
+	simulationsDir := flag.String("simulations-dir", "",
+		"directory with exported ShiftSimulation JSON")
 	flag.Parse()
 
 	if *mode != "decision" && *mode != "speech" {
@@ -49,10 +55,20 @@ func run() error {
 
 	dataPath := resolvePath(*dataDir, "data", "../data")
 	enginePath := resolvePath(*engineDir, "data/processed/engine", "../data/processed/engine")
+	simulationsPath := resolvePath(*simulationsDir,
+		"web/public/simulations", "../web/public/simulations")
 
 	model, err := artifacts.Load(enginePath)
 	if err != nil {
 		return fmt.Errorf("load engine artifacts: %w", err)
+	}
+
+	// Советник по спросу необязателен: без zone_demand.csv работают
+	// рекомендации и команды, просто нет подсказок «куда ехать».
+	advisor, err := demand.Load(dataPath)
+	if err != nil {
+		log.Printf("demand advisor disabled: %v", err)
+		advisor = nil
 	}
 
 	logRecorder, err := recorder.NewCSV(*out)
@@ -87,7 +103,15 @@ func run() error {
 	// Когда появится PostgreSQL, здесь будет settings.NewPostgres(...).
 	settingsStore := settings.NewMemory()
 	recommend := usecase.NewRecommend(model, settingsStore, sink)
-	repository := csvsource.New(dataPath, model.NotificationTTL())
+
+	// Для HTTP/WS-демо читаем уже выгруженный JSON смены: не нужно
+	// каждый раз сканировать 3+ ГБ feed_snapshots.csv.
+	var repository usecase.ShiftRepository
+	if *httpAddr != "" && simulationsReady(simulationsPath) {
+		repository = simsource.New(simulationsPath)
+	} else {
+		repository = csvsource.New(dataPath, model.NotificationTTL())
+	}
 	replay := usecase.NewReplay(repository, recommend)
 
 	if *httpAddr != "" {
@@ -97,6 +121,9 @@ func run() error {
 			Settings:   settingsStore,
 			Recorder:   logRecorder,
 			Clock:      clockService,
+		}
+		if advisor != nil {
+			wsDeps.Advisor = advisor
 		}
 		// Не кладём typed nil в интерфейс: иначе Voice != nil,
 		// и audio.command упадёт на nil-клиенте.
@@ -109,9 +136,15 @@ func run() error {
 			return err
 		}
 
+		// CSV-фолбэк: первая загрузка смены сканирует несколько файлов.
+		// Прогреваем её в фоне, чтобы первый session.start не ждал.
+		if csvRepo, ok := repository.(*csvsource.Repository); ok {
+			go prewarmSimulations(csvRepo, simulationsPath)
+		}
+
 		mux := http.NewServeMux()
 		mux.Handle("/ws", wsController)
-		mux.Handle("/", httpapi.New(replay).Handler())
+		mux.Handle("/", httpapi.New(replay, simulationsPath).Handler())
 		return serveHTTP(*httpAddr, mux)
 	}
 
@@ -130,6 +163,36 @@ func run() error {
 	}
 
 	return cli.New(replay, os.Stdout, waiter).Run(ctx, *shiftID, *limit)
+}
+
+// prewarmSimulations прогревает кэш смен из web/public/simulations/index.json.
+// Ошибки не фатальны: сессия загрузит смену сама.
+func prewarmSimulations(repo *csvsource.Repository, dir string) {
+	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if err != nil {
+		return
+	}
+
+	var summaries []struct {
+		ShiftID int `json:"shiftId"`
+	}
+	if err := json.Unmarshal(raw, &summaries); err != nil {
+		return
+	}
+
+	for _, summary := range summaries {
+		if summary.ShiftID <= 0 {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, loadErr := repo.LoadShift(ctx, summary.ShiftID)
+		cancel()
+		if loadErr != nil {
+			log.Printf("prewarm shift %d: %v", summary.ShiftID, loadErr)
+			continue
+		}
+		log.Printf("prewarm shift %d: ready", summary.ShiftID)
+	}
 }
 
 func serveHTTP(addr string, handler http.Handler) error {
@@ -158,6 +221,14 @@ func serveHTTP(addr string, handler http.Handler) error {
 		defer cancel()
 		return server.Shutdown(shutdownCtx)
 	}
+}
+
+func simulationsReady(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "index.json"))
+	return err == nil
 }
 
 // resolvePath берёт явный флаг, иначе первый существующий путь из вариантов.

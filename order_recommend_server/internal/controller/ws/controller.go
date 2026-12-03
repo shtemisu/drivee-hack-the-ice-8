@@ -29,6 +29,7 @@ type Deps struct {
 	Settings   usecase.SettingsStore
 	Recorder   usecase.Recorder
 	Clock      usecase.Clock
+	Advisor    usecase.ZoneAdvisor
 
 	// Voice необязателен: без него работают только текстовые команды.
 	Voice Voice

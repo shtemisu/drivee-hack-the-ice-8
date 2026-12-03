@@ -522,7 +522,7 @@ func TestAudioCommandSpeech(t *testing.T) {
 	if voice.sampleRate != 16000 || !voice.vad {
 		t.Fatalf("sample rate=%d vad=%v", voice.sampleRate, voice.vad)
 	}
-	if voice.synthesizedTo != "Минимум 400 ₽" {
+	if voice.synthesizedTo != "Минимум 400 рублей" {
 		t.Fatalf("synthesized text: %q", voice.synthesizedTo)
 	}
 }

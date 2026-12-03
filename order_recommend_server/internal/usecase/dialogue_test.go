@@ -152,6 +152,9 @@ func TestDispatcherBid(t *testing.T) {
 	if result.Text != "Ставлю 450 ₽" {
 		t.Fatalf("text: %q", result.Text)
 	}
+	if result.Speech != "Ставка 450 рублей" {
+		t.Fatalf("speech: %q", result.Speech)
+	}
 }
 
 func TestDispatcherBidWithoutNumberUsesRecommendedPrice(t *testing.T) {
@@ -166,6 +169,30 @@ func TestDispatcherBidWithoutNumberUsesRecommendedPrice(t *testing.T) {
 	}
 	if result.Text != "Ставлю 300 ₽" {
 		t.Fatalf("text: %q", result.Text)
+	}
+}
+
+func TestDispatcherDailyGoalAndEarnings(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	goal := f.handle(t, "хочу заработать 10000 за смену")
+	if goal.Settings == nil || goal.Settings.DailyEarningsGoal != 10000 {
+		t.Fatalf("goal: %+v", goal)
+	}
+	if goal.Text != "Цель 10000 ₽" {
+		t.Fatalf("goal text: %q", goal.Text)
+	}
+
+	accept := f.handle(t, "бери")
+	if accept.Text != "Принял: 300 ₽" {
+		t.Fatalf("accept: %+v", accept)
+	}
+
+	earned := f.handle(t, "сколько я заработал")
+	if earned.Text != "Заработал 300 из 10000 ₽" {
+		t.Fatalf("earnings: %q", earned.Text)
 	}
 }
 

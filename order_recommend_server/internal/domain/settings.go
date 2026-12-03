@@ -15,6 +15,56 @@ type DriverSettings struct {
 	MaxPickupM    int      `json:"maxPickupM"`
 	IgnoreZones   []string `json:"ignoreZones"`
 	PriorityZones []string `json:"priorityZones"`
+
+	// Ниже — настройки, которые пока используются интерфейсом и
+	// диалогом; фильтрация по рейтингу появится, когда рейтинг будет
+	// в данных заказа.
+	MinPassengerRating float64 `json:"minPassengerRating"`
+	DailyEarningsGoal  int     `json:"dailyEarningsGoal"`
+}
+
+// DefaultDriverSettings — значения для нового водителя. Они же
+// показываются в предсменной панели.
+func DefaultDriverSettings() DriverSettings {
+	return DriverSettings{
+		MinPrice:               300,
+		DesiredEarningsPerHour: 600,
+		MaxOrderDistanceM:      5000,
+		MaxPickupM:             1200,
+		IgnoreZones:            []string{},
+		PriorityZones:          []string{},
+		MinPassengerRating:     4.8,
+	}
+}
+
+// IsBlank — настройки ещё не заполняли: все жёсткие фильтры нулевые.
+func (s DriverSettings) IsBlank() bool {
+	return s.MinPrice == 0 &&
+		s.DesiredEarningsPerHour == 0 &&
+		s.MaxOrderDistanceM == 0 &&
+		s.MaxPickupM == 0
+}
+
+// NormalizeDriverSettings подставляет демо-дефолты в пустые настройки,
+// сохраняя уже заданную цель и рейтинг.
+func NormalizeDriverSettings(s DriverSettings) DriverSettings {
+	if !s.IsBlank() {
+		return s
+	}
+	def := DefaultDriverSettings()
+	if s.MinPassengerRating > 0 {
+		def.MinPassengerRating = s.MinPassengerRating
+	}
+	if s.DailyEarningsGoal > 0 {
+		def.DailyEarningsGoal = s.DailyEarningsGoal
+	}
+	if len(s.IgnoreZones) > 0 {
+		def.IgnoreZones = append([]string(nil), s.IgnoreZones...)
+	}
+	if len(s.PriorityZones) > 0 {
+		def.PriorityZones = append([]string(nil), s.PriorityZones...)
+	}
+	return def
 }
 
 // Allows проверяет жёсткие фильтры. Настройки только сужают список:

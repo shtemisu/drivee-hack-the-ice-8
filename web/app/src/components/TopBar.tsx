@@ -3,9 +3,10 @@ import { MenuIcon, SettingsIcon } from "./Icons";
 type Props = {
   available: boolean;
   onToggle: () => void;
+  onSettings: () => void;
 };
 
-export function TopBar({ available, onToggle }: Props) {
+export function TopBar({ available, onToggle, onSettings }: Props) {
   return (
     <header className="topbar">
       <button className="icon-btn" type="button" aria-label="Меню">
@@ -24,7 +25,7 @@ export function TopBar({ available, onToggle }: Props) {
         </span>
       </button>
 
-      <button className="icon-btn" type="button" aria-label="Настройки">
+      <button className="icon-btn" type="button" aria-label="Настройки" onClick={onSettings}>
         <SettingsIcon />
       </button>
     </header>

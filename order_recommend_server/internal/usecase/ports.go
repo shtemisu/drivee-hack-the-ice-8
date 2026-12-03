@@ -65,3 +65,28 @@ type Speaker interface {
 type ShiftRepository interface {
 	LoadShift(ctx context.Context, shiftID int) (domain.Shift, error)
 }
+
+// ZoneAdvice — куда ехать и сколько там заказов.
+type ZoneAdvice struct {
+	Zone          string
+	Orders        int
+	AvgPrice      float64
+	CurrentOrders int
+	DistanceKm    float64
+	EtaMinutes    int
+}
+
+// TimeAdvice — когда в текущей зоне обычно больше заказов.
+type TimeAdvice struct {
+	Hour          int
+	Minute        int
+	Orders        int
+	CurrentOrders int
+}
+
+// ZoneAdvisor отвечает на вопросы о спросе. Данные — zone_demand.csv
+// и zone_distances.csv; реализация в infrastructure/demand.
+type ZoneAdvisor interface {
+	BestZone(currentZone string, at time.Time) (ZoneAdvice, bool)
+	BestTime(zone string, at time.Time) (TimeAdvice, bool)
+}

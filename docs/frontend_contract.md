@@ -221,6 +221,7 @@ type ClientMessage =
       sampleRate: number;  // 16000, если не уверен
       ts: string;
     }
+  | { type: "settings.update"; settings: DriverSettingsView }
   | { type: "playback.pause" }
   | { type: "playback.resume" }
   | { type: "playback.speed"; speed: number };
@@ -236,6 +237,8 @@ interface DriverSettingsView {
   maxPickupM: number;        // ограничение на подачу («не дальше 3 км»)
   ignoreZones: ZoneId[];
   priorityZones: ZoneId[];
+  minPassengerRating: number; // 0..5
+  dailyEarningsGoal: number;  // 0 = без цели
 }
 
 type ServerMessage =
@@ -250,7 +253,7 @@ type ServerMessage =
       type: "assistant.phrase";
       sessionId: string;
       orderId: number | null;
-      action: "recommend" | "announce" | "info";
+      action: "recommend" | "bid" | "announce" | "info" | "advice";
       text: string;
       bid: number;       // 0, пока не советуем ставку
       ts: string;        // время события
@@ -300,10 +303,15 @@ type ServerMessage =
 
 `action`:
 
-- `recommend` — ассистент советует взять;
+- `recommend` — ассистент советует взять; `bid` содержит цену,
+  по которой стоит поставить (обычно равна цене пассажира);
+- `bid` — заказ почти выгодный; `bid` содержит ставку, которая
+  поднимает `rate` до порога водителя;
 - `announce` — нейтрально озвучил, без совета (в текущей версии не
   используется для невыгодных);
-- `info` — ответ на команду или подсказка.
+- `info` — ответ на команду или подсказка;
+- `advice` — проактивный совет: спрос по зоне/времени, напоминание
+  об отдыхе. Не требует действия водителя.
 
 Ответ на `driver.command` приходит как `assistant.phrase` с `action: "info"`
 и `orderId` того заказа, к которому относилась команда (`null`, если

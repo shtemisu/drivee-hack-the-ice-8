@@ -14,9 +14,9 @@
 | **B. Водитель говорит команду** | микрофон | PCM → VAD → STT → интент → действие → ответ → TTS → звук + `log.csv` |
 
 Реализованы оба «мозга» — решение и политика озвучки — Python sidecar
-с Vosk/Piper, Go-клиент к нему, диспетчер команд и WebSocket-контроллер.
+с Vosk/Silero, Go-клиент к нему, диспетчер команд и WebSocket-контроллер.
 Backend уже принимает аудио (`audio.command`), распознаёт его через Vosk,
-отвечает текстом и WAV (`audioUrl`) через Piper. Осталось подключить
+отвечает текстом и WAV (`audioUrl`) через Silero (fallback Piper). Осталось подключить
 микрофон и проигрывание на стороне браузера.
 
 ## 2. Поток A: ассистент сам предлагает заказ
@@ -61,7 +61,7 @@ log.csv  (recommend в момент начала звука)
 | Политика озвучки | `internal/usecase/policy.go` | ✅ |
 | Фраза | `internal/usecase/recommend.go` | ✅ шаблон |
 | VAD + STT (sidecar) | `voice/` | ✅ Vosk + energy VAD |
-| TTS (sidecar) | `voice/` | ✅ Piper |
+| TTS (sidecar) | `voice/` | ✅ Silero (fallback Piper) |
 | Go-адаптер к voice | `infrastructure/voiceclient` | ✅ HTTP-клиент + TTSSpeaker |
 | Лог | `internal/infrastructure/recorder` | ✅ |
 | JSON смены для фронта | `analysis/scripts/06_export_simulation.py` | ✅ |
@@ -83,7 +83,7 @@ Go: session.transcript + Intent parser
         ▼
 Dispatcher (Go usecase)
         │  ставка / пропуск / тихо / настройки / заработок
-        ├──► POST /tts → Piper → WAV
+        ├──► POST /tts → Silero → WAV
         │
         ├──► assistant.phrase + audioUrl → браузер играет
         └──► log.csv (command для водителя, info для ответа)
@@ -157,7 +157,7 @@ LLM можно использовать офлайн для генерации �
 | STT | 200–300 мс |
 | intent parser | 10 мс |
 | решение/действие | < 5 мс |
-| TTS первый чанк | 200–300 мс |
+| TTS первый чанк | 300–800 мс (Silero) |
 | **итого** | **≤ 800 мс** |
 
 Для потока A STT нет: решение + TTS ≈ 300 мс.
@@ -174,7 +174,7 @@ LLM можно использовать офлайн для генерации �
 | JSON смены для фронта | ✅ |
 | Политика озвучки (очередь, кулдаун, тихий режим, прерывание) | ✅ |
 | `LogSpeaker` (речь без звука) | ✅ |
-| TTS (sidecar) | ✅ Piper |
+| TTS (sidecar) | ✅ Silero (fallback Piper) |
 | VAD / STT (sidecar) | ✅ Vosk + energy VAD |
 | Go-адаптер к voice | ✅ `voiceclient` + `TTSSpeaker` |
 | Intent parser (текст → интент) | ✅ |
@@ -183,7 +183,7 @@ LLM можно использовать офлайн для генерации �
 | WebSocket для симулятора | ✅ `/ws` |
 | TTS-аудио в WebSocket | ✅ `assistant.phrase.audioUrl` |
 | Аудио с микрофона в WebSocket | ✅ `audio.command` → `session.transcript` |
-| Микрофон и проигрывание в браузере | ❌ фронт ещё не подключён |
+| Микрофон и проигрывание в браузере | ✅ WAV из `AudioContext`, `audioUrl` в `Audio()` |
 | Настройки из PostgreSQL | ❌ |
 | Совет по ставке `P(win)` | ❌ модель есть, не подключена |
 
@@ -191,7 +191,7 @@ LLM можно использовать офлайн для генерации �
 
 1. ✅ `usecase.Policy` + `LogSpeaker` — очередь и запись `recommend`
    в момент «начала речи».
-2. ✅ `voice/` — Python sidecar: VAD + STT (Vosk) + TTS (Piper).
+2. ✅ `voice/` — Python sidecar: VAD + STT (Vosk) + TTS (Silero/Piper).
 3. ✅ Intent parser — 10 команд без переспрашиваний.
 4. ✅ `usecase.Dispatcher` — команда меняет текущий заказ, настройки,
    тихий режим и пишет `command`/`info` в `log.csv`.
@@ -201,7 +201,8 @@ LLM можно использовать офлайн для генерации �
 6. ✅ `audio.command` — base64 WAV → Vosk → диспетчер →
    `session.transcript` + `assistant.phrase`.
 7. ✅ TTS-аудио в WebSocket — `assistant.phrase.audioUrl` (data URL).
-8. ❌ Браузер: микрофон → PCM16/WAV и проигрывание `audioUrl`.
+8. ✅ Браузер: микрофон → WAV → `audio.command` и проигрывание
+   `assistant.phrase.audioUrl`.
 9. `infrastructure/settings/postgres` — настройки водителя.
 10. E2E-замер задержки на реальной смене.
 

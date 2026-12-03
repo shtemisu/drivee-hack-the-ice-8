@@ -76,6 +76,11 @@ type audioCommandMessage struct {
 	TS          string `json:"ts"`
 }
 
+type settingsUpdateMessage struct {
+	Type     string                `json:"type"`
+	Settings domain.DriverSettings `json:"settings"`
+}
+
 // --- Сервер → клиент ------------------------------------------------
 
 type readyMessage struct {

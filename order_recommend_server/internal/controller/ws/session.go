@@ -45,9 +45,18 @@ type session struct {
 	dispatcher *usecase.Dispatcher
 	speaker    *wsSpeaker
 	voice      Voice
+	advisor    usecase.ZoneAdvisor
 	tts        bool
 	cancel     context.CancelFunc
 	started    bool
+
+	shiftStart   time.Time
+	shiftEnd     time.Time
+	lastZone     string
+	lastTS       time.Time
+	lastAdviceAt time.Time
+	timeTipSent  bool
+	restReminded bool
 }
 
 func newSession(controller *Controller, conn *websocket.Conn) *session {
@@ -95,7 +104,11 @@ func (s *session) handle(raw []byte) error {
 		if err != nil {
 			return err
 		}
-		return s.recommend.OnFeed(s.ctx, snapshot)
+		if err := s.recommend.OnFeed(s.ctx, snapshot); err != nil {
+			return err
+		}
+		s.observe(snapshot.DriverZone, snapshot.TS)
+		return nil
 
 	case "notification":
 		var message notificationMessage
@@ -109,7 +122,11 @@ func (s *session) handle(raw []byte) error {
 		if err != nil {
 			return err
 		}
-		return s.recommend.OnNotification(s.ctx, notification)
+		if err := s.recommend.OnNotification(s.ctx, notification); err != nil {
+			return err
+		}
+		s.observe(notification.DriverZone, notification.SentTS)
+		return nil
 
 	case "driver.command":
 		var message commandMessage
@@ -124,6 +141,13 @@ func (s *session) handle(raw []byte) error {
 			return fmt.Errorf("invalid audio.command: %w", err)
 		}
 		return s.audioCommand(message)
+
+	case "settings.update":
+		var message settingsUpdateMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			return fmt.Errorf("invalid settings.update: %w", err)
+		}
+		return s.applySettings(message.Settings)
 
 	case "playback.pause", "playback.resume", "playback.speed":
 		// Проигрыванием управляет фронт; сервису эти сообщения не нужны.
@@ -174,6 +198,14 @@ func (s *session) start(message startMessage) error {
 	}
 
 	s.recommend = usecase.NewRecommend(s.controller.deps.Model, s.controller.deps.Settings, sink)
+	s.advisor = s.controller.deps.Advisor
+	s.shiftStart = shift.Start
+	s.shiftEnd = shift.End
+	// В speech-режиме политика может выбросить фразу из очереди.
+	// Последний заказ фиксируем только когда фраза реально ушла.
+	if s.mode == "speech" {
+		s.recommend.SetTrackOnOffer(false)
+	}
 	if err := s.recommend.StartSession(runCtx, shift); err != nil {
 		return fmt.Errorf("start recommend session: %w", err)
 	}
@@ -186,6 +218,7 @@ func (s *session) start(message startMessage) error {
 		Recommend: s.recommend,
 		Recorder:  s.controller.deps.Recorder,
 		Clock:     s.controller.deps.Clock,
+		Advisor:   s.advisor,
 	})
 	if err != nil {
 		return fmt.Errorf("create dispatcher: %w", err)
@@ -199,8 +232,9 @@ func (s *session) start(message startMessage) error {
 
 	settings, err := s.controller.deps.Settings.Get(s.ctx, shift.DriverID)
 	if err != nil {
-		settings = domain.DriverSettings{}
+		settings = domain.DefaultDriverSettings()
 	}
+	settings = domain.NormalizeDriverSettings(settings)
 
 	if err := s.send(readyMessage{
 		Type:      "session.ready",
@@ -311,7 +345,11 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 	}
 
 	if text == "" {
-		return s.reply(usecase.CommandResult{Text: "Не расслышал", Speak: true}, eventTS)
+		return s.reply(usecase.CommandResult{
+			Text:   "Не расслышал",
+			Speech: "Не слышу.",
+			Speak:  true,
+		}, eventTS)
 	}
 
 	return s.command(commandMessage{
@@ -328,6 +366,7 @@ func (s *session) reply(result usecase.CommandResult, eventTS time.Time) error {
 	phrase := domain.Phrase{
 		OrderID: result.OrderID,
 		Text:    result.Text,
+		Speech:  result.Speech,
 		Action:  domain.ActionInfo,
 		Bid:     result.Bid,
 		EventTS: eventTS,
@@ -338,7 +377,11 @@ func (s *session) reply(result usecase.CommandResult, eventTS time.Time) error {
 
 	audioURL := ""
 	if result.Speak {
-		audioURL, _ = s.synthesize(s.ctx, phrase.Text)
+		speech := phrase.Speech
+		if speech == "" {
+			speech = phrase.Text
+		}
+		audioURL, _ = s.synthesize(s.ctx, speech)
 	}
 	return s.sendPhrase(phrase, s.now(), audioURL)
 }
@@ -362,6 +405,133 @@ func (s *session) synthesize(ctx context.Context, text string) (string, time.Dur
 
 func (s *session) now() time.Time {
 	return s.controller.deps.Clock.Now()
+}
+
+func (s *session) applySettings(settings domain.DriverSettings) error {
+	if !s.started {
+		return errNotStarted
+	}
+	if settings.MinPrice < 0 || settings.DesiredEarningsPerHour < 0 ||
+		settings.MaxOrderDistanceM < 0 || settings.MaxPickupM < 0 ||
+		settings.DailyEarningsGoal < 0 ||
+		settings.MinPassengerRating < 0 || settings.MinPassengerRating > 5 {
+		return errors.New("invalid settings")
+	}
+
+	if err := s.controller.deps.Settings.Update(s.ctx, s.driverID, settings); err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+	s.recommend.UpdateSettings(s.shiftID, settings)
+	if s.dispatcher != nil {
+		s.dispatcher.SetPrefs(settings)
+	}
+
+	return s.send(settingsMessage{
+		Type:      "session.settings",
+		SessionID: s.id,
+		Settings:  settingsView(settings),
+	})
+}
+
+// observe вызывается на каждом событии ленты. Он запоминает зону/время,
+// просит отдохнуть после долгой смены и подсказывает, где больше спроса.
+func (s *session) observe(zone string, at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	s.lastZone = zone
+	s.lastTS = at
+	if s.dispatcher != nil {
+		s.dispatcher.SetContext(zone, at)
+	}
+	if s.advisor == nil {
+		return
+	}
+
+	if !s.restReminded && !s.shiftStart.IsZero() {
+		restAfter := 4 * time.Hour
+		if duration := s.shiftEnd.Sub(s.shiftStart); duration > 0 && duration < 2*time.Hour {
+			restAfter = duration - 5*time.Minute
+			if restAfter < duration/2 {
+				restAfter = duration / 2
+			}
+		}
+		if at.Sub(s.shiftStart) >= restAfter {
+			s.restReminded = true
+			s.advise("Вы уже долго за рулём. Пора отдохнуть.",
+				"Вы уже долго за рулём. Пора отдохнуть.", at)
+			return
+		}
+	}
+
+	if !s.lastAdviceAt.IsZero() && at.Sub(s.lastAdviceAt) < 10*time.Minute {
+		return
+	}
+
+	if !s.timeTipSent {
+		if tip, ok := s.advisor.BestTime(zone, at); ok {
+			s.timeTipSent = true
+			s.lastAdviceAt = at
+			text := fmt.Sprintf("Сегодня %s, после %02d:%02d спрос обычно выше.",
+				weekdayRU(at), tip.Hour, tip.Minute)
+			speech := fmt.Sprintf("Сегодня %s, в %d часов спрос обычно выше.",
+				weekdayRU(at), tip.Hour)
+			s.advise(text, speech, at)
+			return
+		}
+	}
+
+	advice, ok := s.advisor.BestZone(zone, at)
+	if !ok || advice.CurrentOrders > 1 || advice.Orders < 3 {
+		return
+	}
+	s.lastAdviceAt = at
+	text := fmt.Sprintf("Здесь мало заказов. В зоне %s больше.", advice.Zone)
+	if advice.EtaMinutes > 0 {
+		text = fmt.Sprintf("Здесь мало заказов. В зоне %s больше, ехать %d минут.",
+			advice.Zone, advice.EtaMinutes)
+	}
+	s.advise(text, text, at)
+}
+
+func (s *session) advise(text, speech string, at time.Time) {
+	go func() {
+		phrase := domain.Phrase{
+			Text:    text,
+			Speech:  speech,
+			Action:  domain.ActionAdvice,
+			EventTS: at,
+		}
+		started := s.now()
+
+		audioURL := ""
+		if s.tts {
+			audioURL, _ = s.synthesize(s.ctx, speech)
+		}
+		if err := s.sendPhrase(phrase, started, audioURL); err != nil {
+			return
+		}
+		_ = s.recordPhrase(s.ctx, phrase, started)
+	}()
+}
+
+func weekdayRU(at time.Time) string {
+	switch at.Weekday() {
+	case time.Monday:
+		return "понедельник"
+	case time.Tuesday:
+		return "вторник"
+	case time.Wednesday:
+		return "среда"
+	case time.Thursday:
+		return "четверг"
+	case time.Friday:
+		return "пятница"
+	case time.Saturday:
+		return "суббота"
+	default:
+		return "воскресенье"
+	}
 }
 
 func (s *session) sendState() error {

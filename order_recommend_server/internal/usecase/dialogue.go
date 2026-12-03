@@ -15,11 +15,13 @@ import (
 // CommandResult — то, что контроллер отдаёт фронту и голосу.
 // Text всегда короткий: ответ водителю должен занимать 1–6 слов.
 type CommandResult struct {
-	Intent  intent.Type `json:"intent"`
-	Text    string      `json:"text"`
-	OrderID int         `json:"orderId,omitempty"`
-	Bid     int         `json:"bid,omitempty"`
-	Quiet   bool        `json:"quiet"`
+	Intent intent.Type `json:"intent"`
+	// Text — для интерфейса, Speech — для TTS (без ₽ и сокращений).
+	Text    string `json:"text"`
+	Speech  string `json:"speech,omitempty"`
+	OrderID int    `json:"orderId,omitempty"`
+	Bid     int    `json:"bid,omitempty"`
+	Quiet   bool   `json:"quiet"`
 	// Speak — озвучивать ли ответ. Для «тихо» ответ только текстом,
 	// иначе политика уже не сможет его произнести.
 	Speak    bool                   `json:"speak"`
@@ -36,6 +38,7 @@ type DispatcherDeps struct {
 	Recommend *Recommend
 	Recorder  Recorder
 	Clock     Clock
+	Advisor   ZoneAdvisor
 }
 
 // Dispatcher применяет разобранную команду водителя к состоянию смены.
@@ -47,9 +50,14 @@ type Dispatcher struct {
 	recommend *Recommend
 	recorder  Recorder
 	clock     Clock
+	advisor   ZoneAdvisor
 
 	settingsMu sync.Mutex
 	prefs      domain.DriverSettings
+
+	contextMu sync.Mutex
+	zone      string
+	zoneTS    time.Time
 
 	// handleMu сериализует команды одной сессии: два одновременных
 	// «бери» не должны принять один заказ дважды.
@@ -77,8 +85,9 @@ func NewDispatcher(ctx context.Context, deps DispatcherDeps) (*Dispatcher, error
 	// сохранятся, когда хранилище оживёт, либо вернут «Не сохранил».
 	prefs, err := deps.Settings.Get(ctx, deps.DriverID)
 	if err != nil {
-		prefs = domain.DriverSettings{}
+		prefs = domain.DefaultDriverSettings()
 	}
+	prefs = domain.NormalizeDriverSettings(prefs)
 
 	return &Dispatcher{
 		shiftID:   deps.ShiftID,
@@ -88,6 +97,7 @@ func NewDispatcher(ctx context.Context, deps DispatcherDeps) (*Dispatcher, error
 		recommend: deps.Recommend,
 		recorder:  deps.Recorder,
 		clock:     deps.Clock,
+		advisor:   deps.Advisor,
 		prefs:     cloneSettings(prefs),
 		accepted:  make(map[int]domain.Order),
 	}, nil
@@ -108,6 +118,9 @@ func (d *Dispatcher) Handle(ctx context.Context, text string, eventTS time.Time)
 	parsed := intent.Parse(text)
 
 	result, applyErr := d.apply(ctx, parsed)
+	if result.Speech == "" && result.Text != "" {
+		result.Speech = speechText(result.Text)
+	}
 
 	realTS := d.clock.Now()
 	if err := d.record(ctx, Record{
@@ -157,6 +170,7 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 
 		result.OrderID = order.ID
 		result.Text = fmt.Sprintf("Принял: %d ₽", order.PassengerPrice)
+		result.Speech = fmt.Sprintf("Принял %d %s", order.PassengerPrice, rublesWord(order.PassengerPrice))
 		return result, nil
 
 	case intent.Skip:
@@ -195,6 +209,7 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		result.OrderID = order.ID
 		result.Bid = amount
 		result.Text = fmt.Sprintf("Ставлю %d ₽", amount)
+		result.Speech = fmt.Sprintf("Ставка %d %s", amount, rublesWord(amount))
 		return result, nil
 
 	case intent.SetMinPrice:
@@ -211,6 +226,41 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		}
 		result.Settings = &settings
 		result.Text = fmt.Sprintf("Минимум %d ₽", parsed.Amount)
+		result.Speech = fmt.Sprintf("Минимум %d %s", parsed.Amount, rublesWord(parsed.Amount))
+		return result, nil
+
+	case intent.SetDesiredEarnings:
+		if parsed.Amount <= 0 {
+			result.Text = "Скажи сумму"
+			return result, nil
+		}
+		settings, err := d.updateSettings(ctx, func(s *domain.DriverSettings) {
+			s.DesiredEarningsPerHour = float64(parsed.Amount)
+		})
+		if err != nil {
+			result.Text = "Не сохранил"
+			return result, err
+		}
+		result.Settings = &settings
+		result.Text = fmt.Sprintf("В час %d ₽", parsed.Amount)
+		result.Speech = fmt.Sprintf("В час %d %s", parsed.Amount, rublesWord(parsed.Amount))
+		return result, nil
+
+	case intent.SetMaxDistance:
+		if parsed.DistanceM <= 0 {
+			result.Text = "Скажи расстояние"
+			return result, nil
+		}
+		settings, err := d.updateSettings(ctx, func(s *domain.DriverSettings) {
+			s.MaxOrderDistanceM = parsed.DistanceM
+		})
+		if err != nil {
+			result.Text = "Не сохранил"
+			return result, err
+		}
+		result.Settings = &settings
+		result.Text = "Дистанция до " + formatDistance(parsed.DistanceM)
+		result.Speech = "Дистанция " + formatDistanceSpeech(parsed.DistanceM)
 		return result, nil
 
 	case intent.SetMaxPickup:
@@ -227,6 +277,7 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		}
 		result.Settings = &settings
 		result.Text = "Подача до " + formatDistance(parsed.DistanceM)
+		result.Speech = "Подача " + formatDistanceSpeech(parsed.DistanceM)
 		return result, nil
 
 	case intent.IgnoreZone:
@@ -243,17 +294,46 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		}
 		result.Settings = &settings
 		result.Text = "Без " + zoneLabel(parsed.Zone)
+		result.Speech = "Не беру зону " + parsed.Zone
+		return result, nil
+
+	case intent.SetDailyGoal:
+		if parsed.Amount <= 0 {
+			result.Text = "Скажи сумму"
+			return result, nil
+		}
+		settings, err := d.updateSettings(ctx, func(s *domain.DriverSettings) {
+			s.DailyEarningsGoal = parsed.Amount
+		})
+		if err != nil {
+			result.Text = "Не сохранил"
+			return result, err
+		}
+		result.Settings = &settings
+		result.Text = fmt.Sprintf("Цель %d ₽", parsed.Amount)
+		result.Speech = fmt.Sprintf("Цель %d %s", parsed.Amount, rublesWord(parsed.Amount))
 		return result, nil
 
 	case intent.Earnings:
 		total, count := d.earnings()
+		goal := d.currentPrefs().DailyEarningsGoal
+
 		switch {
+		case count == 0 && goal > 0:
+			result.Text = fmt.Sprintf("Пока 0 из %d ₽", goal)
+			result.Speech = fmt.Sprintf("Пока ноль. Цель %d %s", goal, rublesWord(goal))
 		case count == 0:
 			result.Text = "Пока пусто"
+		case goal > 0:
+			result.Text = fmt.Sprintf("Заработал %d из %d ₽", total, goal)
+			result.Speech = fmt.Sprintf("Заработал %d %s. Цель %d %s",
+				total, rublesWord(total), goal, rublesWord(goal))
 		case count == 1:
 			result.Text = fmt.Sprintf("Заработал %d ₽", total)
+			result.Speech = fmt.Sprintf("Заработал %d %s", total, rublesWord(total))
 		default:
 			result.Text = fmt.Sprintf("Заработал %d ₽ за %d %s", total, count, ordersWord(count))
+			result.Speech = fmt.Sprintf("Заработал %d рублей за %d %s", total, count, ordersWord(count))
 		}
 		return result, nil
 
@@ -273,7 +353,30 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		return result, nil
 
 	case intent.ZoneAdvice:
-		result.Text = "Нет данных по зонам"
+		zone, at := d.context()
+		if d.advisor == nil || zone == "" || at.IsZero() {
+			result.Text = "Нет данных по зонам"
+			return result, nil
+		}
+		advice, ok := d.advisor.BestZone(zone, at)
+		if !ok {
+			result.Text = "Сейчас здесь лучшая зона"
+			result.Speech = "Сейчас здесь лучшая зона"
+			return result, nil
+		}
+
+		if advice.CurrentOrders <= 1 {
+			result.Text = fmt.Sprintf("Здесь мало заказов. В зоне %s больше, ехать %d минут.", advice.Zone, advice.EtaMinutes)
+			result.Speech = fmt.Sprintf("Здесь мало заказов. В зоне %s больше, ехать %d минут.", advice.Zone, advice.EtaMinutes)
+		} else if advice.AvgPrice > 0 {
+			result.Text = fmt.Sprintf("Сейчас больше заказов в зоне %s, средний чек %d ₽.",
+				advice.Zone, int(advice.AvgPrice))
+			result.Speech = fmt.Sprintf("Сейчас больше заказов в зоне %s, средний чек %d рублей.",
+				advice.Zone, int(advice.AvgPrice))
+		} else {
+			result.Text = fmt.Sprintf("Сейчас больше заказов в зоне %s.", advice.Zone)
+			result.Speech = fmt.Sprintf("Сейчас больше заказов в зоне %s.", advice.Zone)
+		}
 		return result, nil
 
 	case intent.Help:
@@ -284,6 +387,36 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		result.Text = "Не понял"
 		return result, nil
 	}
+}
+
+// SetContext запоминает последнюю зону и время события: по ним
+// считаются советы «куда ехать» и «когда будет спрос».
+func (d *Dispatcher) SetContext(zone string, at time.Time) {
+	d.contextMu.Lock()
+	defer d.contextMu.Unlock()
+	d.zone = zone
+	d.zoneTS = at
+}
+
+func (d *Dispatcher) context() (string, time.Time) {
+	d.contextMu.Lock()
+	defer d.contextMu.Unlock()
+	return d.zone, d.zoneTS
+}
+
+func (d *Dispatcher) currentPrefs() domain.DriverSettings {
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+	return cloneSettings(d.prefs)
+}
+
+// SetPrefs применяет настройки, пришедшие из панели, без разбора команды.
+func (d *Dispatcher) SetPrefs(settings domain.DriverSettings) {
+	d.settingsMu.Lock()
+	defer d.settingsMu.Unlock()
+
+	d.prefs = cloneSettings(settings)
+	d.recommend.UpdateSettings(d.shiftID, settings)
 }
 
 func (d *Dispatcher) updateSettings(
@@ -351,6 +484,45 @@ func formatDistance(meters int) string {
 		return fmt.Sprintf("%d км", meters/1000)
 	}
 	return fmt.Sprintf("%.1f км", float64(meters)/1000)
+}
+
+// speechText убирает из фразы символы, которые Piper читает неразборчиво.
+// Текст в интерфейсе при этом остаётся с ₽ и сокращениями.
+func speechText(text string) string {
+	text = strings.ReplaceAll(text, "₽", "рублей")
+	text = strings.ReplaceAll(text, "км", "километров")
+	text = strings.ReplaceAll(text, ":", "")
+	return strings.TrimSpace(text)
+}
+
+func formatDistanceSpeech(meters int) string {
+	if meters >= 1000 && meters%1000 == 0 {
+		km := meters / 1000
+		return fmt.Sprintf("%d %s", km, kilometersWord(km))
+	}
+	return fmt.Sprintf("%d %s", meters, metersWord(meters))
+}
+
+func metersWord(n int) string {
+	switch {
+	case n%10 == 1 && n%100 != 11:
+		return "метр"
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+		return "метра"
+	default:
+		return "метров"
+	}
+}
+
+func kilometersWord(n int) string {
+	switch {
+	case n%10 == 1 && n%100 != 11:
+		return "километр"
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+		return "километра"
+	default:
+		return "километров"
+	}
 }
 
 // ordersWord — русское склонение: 1 заказ, 2 заказа, 5 заказов.

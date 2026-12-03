@@ -1,0 +1,83 @@
+name: drivee
+
+services:
+  voice:
+    build:
+      context: ./voice
+    environment:
+      VOICE_HOST: 0.0.0.0
+      VOICE_PORT: "8090"
+      VOICE_STT: vosk
+      VOICE_TTS: silero
+      VOSK_MODEL_PATH: /models/vosk/vosk-model-small-ru-0.22
+      SILERO_MODEL: ${SILERO_MODEL:-v4_ru}
+      SILERO_SPEAKER: ${SILERO_SPEAKER:-baya}
+      SILERO_SAMPLE_RATE: "48000"
+      TORCH_HOME: /models/torch
+      # Запасной локальный голос, если Silero не загрузилась.
+      PIPER_VOICE_PATH: /models/piper/${PIPER_VOICE:-ru_RU-dmitri-medium}.onnx
+    volumes:
+      - ./voice/models:/models:ro
+      # Кэш torch.hub: при первом запуске скачает модель Silero.
+      - silero-cache:/models/torch
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 120s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./order_recommend_server
+    depends_on:
+      voice:
+        condition: service_healthy
+    command:
+      - --http-addr
+      - ":8000"
+      - --data-dir
+      - /data
+      - --engine-dir
+      - /data/processed/engine
+      - --simulations-dir
+      - /simulations
+      - --voice-url
+      - http://voice:8090
+      - --out
+      - /output/log.csv
+    volumes:
+      - ./data:/data:ro
+      - ./web/public/simulations:/simulations:ro
+      - ./order_recommend_server/output:/output
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./web/app
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  silero-cache:

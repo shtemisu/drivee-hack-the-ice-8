@@ -21,11 +21,18 @@ func (s *wsSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart fun
 		return err
 	}
 
-	audioURL, speechDuration := s.session.synthesize(ctx, phrase.Text)
+	speech := phrase.Speech
+	if speech == "" {
+		speech = phrase.Text
+	}
+	audioURL, speechDuration := s.session.synthesize(ctx, speech)
 	started := s.session.now()
 
 	if err := s.session.sendPhrase(phrase, started, audioURL); err != nil {
 		return err
+	}
+	if phrase.OrderID != 0 {
+		s.session.recommend.SetLastOrder(s.session.shiftID, phrase.OrderID)
 	}
 	if onStart != nil {
 		onStart(started)

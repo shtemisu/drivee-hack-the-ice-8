@@ -31,7 +31,7 @@ export function OrderCard({ order, selected, onSelect }: Props) {
       {order.best && (
         <div className="order__best-badge">
           <SpeakerIcon />
-          Выгодный заказ
+          {order.suggest > order.price ? `Ставка ${order.suggest} ₽` : "Выгодный заказ"}
         </div>
       )}
 

@@ -63,8 +63,8 @@ def split_list(value: str | None) -> list[str]:
     return value.split(";")
 
 
-def load_calibration() -> dict:
-    path = DATA / "processed" / "calibration.json"
+def load_calibration(data_dir: Path) -> dict:
+    path = data_dir / "processed" / "calibration.json"
     if not path.exists():
         return dict(DEFAULT_CALIBRATION)
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -84,8 +84,8 @@ def pickup_eta_s(pickup_m: int | None, calibration: dict) -> int | None:
     return round(value)
 
 
-def fetch_shift(con: duckdb.DuckDBPyConnection, shift_id: int):
-    path = str(DATA / "shifts.csv").replace("'", "''")
+def fetch_shift(con: duckdb.DuckDBPyConnection, shift_id: int, data_dir: Path):
+    path = str(data_dir / "shifts.csv").replace("'", "''")
     return con.execute(
         f"""
 SELECT shift_id, driver_id, shift_start, shift_end
@@ -95,8 +95,8 @@ WHERE CAST(shift_id AS BIGINT) = {shift_id}
     ).fetchone()
 
 
-def fetch_feed(con: duckdb.DuckDBPyConnection, shift_id: int):
-    path = str(DATA / "feed_snapshots.csv").replace("'", "''")
+def fetch_feed(con: duckdb.DuckDBPyConnection, shift_id: int, data_dir: Path):
+    path = str(data_dir / "feed_snapshots.csv").replace("'", "''")
     return con.execute(
         f"""
 SELECT ts, driver_zone, radius_m, order_ids, pickup_m
@@ -107,8 +107,8 @@ ORDER BY ts
     ).fetchall()
 
 
-def fetch_notifications(con: duckdb.DuckDBPyConnection, shift_id: int):
-    path = str(DATA / "smart_notifications.csv").replace("'", "''")
+def fetch_notifications(con: duckdb.DuckDBPyConnection, shift_id: int, data_dir: Path):
+    path = str(data_dir / "smart_notifications.csv").replace("'", "''")
     return con.execute(
         f"""
 SELECT sent_ts, order_id, price, pickup_m, wave, driver_zone
@@ -119,7 +119,7 @@ ORDER BY sent_ts
     ).fetchall()
 
 
-def fetch_orders(con: duckdb.DuckDBPyConnection, order_ids: set[int]) -> dict:
+def fetch_orders(con: duckdb.DuckDBPyConnection, order_ids: set[int], data_dir: Path) -> dict:
     if not order_ids:
         return {}
 
@@ -127,7 +127,7 @@ def fetch_orders(con: duckdb.DuckDBPyConnection, order_ids: set[int]) -> dict:
     con.execute("DELETE FROM wanted")
     con.executemany("INSERT INTO wanted VALUES (?)", [(i,) for i in sorted(order_ids)])
 
-    path = str(DATA / "orders.csv").replace("'", "''")
+    path = str(data_dir / "orders.csv").replace("'", "''")
     rows = con.execute(
         f"""
 SELECT
@@ -167,19 +167,19 @@ JOIN wanted AS w ON CAST(o.order_id AS BIGINT) = w.id
     return result
 
 
-def build(shift_id: int, final_minutes: int) -> tuple[dict, dict]:
+def build(shift_id: int, final_minutes: int, data_dir: Path) -> tuple[dict, dict]:
     con = duckdb.connect()
-    shift = fetch_shift(con, shift_id)
+    shift = fetch_shift(con, shift_id, data_dir)
     if shift is None:
-        raise SystemExit(f"shift {shift_id} not found in shifts.csv")
+        raise SystemExit(f"shift {shift_id} not found in {data_dir / 'shifts.csv'}")
 
     _, driver_id, shift_start_raw, shift_end_raw = shift
     shift_start = parse_ts(shift_start_raw)
     shift_end = parse_ts(shift_end_raw)
 
-    feed_rows = fetch_feed(con, shift_id)
-    notif_rows = fetch_notifications(con, shift_id)
-    calibration = load_calibration()
+    feed_rows = fetch_feed(con, shift_id, data_dir)
+    notif_rows = fetch_notifications(con, shift_id, data_dir)
+    calibration = load_calibration(data_dir)
 
     wanted: set[int] = set()
     feed_events: list[dict] = []
@@ -253,7 +253,7 @@ def build(shift_id: int, final_minutes: int) -> tuple[dict, dict]:
             }
         )
 
-    orders = fetch_orders(con, wanted)
+    orders = fetch_orders(con, wanted, data_dir)
 
     events = feed_events + notification_events
     events.sort(key=lambda event: (event["offsetMs"], 0 if event["type"] == "feed" else 1))
@@ -320,10 +320,14 @@ def main() -> None:
     parser.add_argument("--shift", type=int, default=40792, help="shift_id")
     parser.add_argument("--final-minutes", type=int, default=15,
                         help="mark the last N minutes as the final segment; 0 = off")
+    parser.add_argument("--data-dir", type=Path, default=DATA,
+                        help="directory with shifts.csv, feed_snapshots.csv, "
+                             "smart_notifications.csv, orders.csv")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args()
 
-    simulation, summary = build(args.shift, args.final_minutes)
+    data_dir = args.data_dir.resolve()
+    simulation, summary = build(args.shift, args.final_minutes, data_dir)
     write_outputs(simulation, summary, args.out_dir)
 
 

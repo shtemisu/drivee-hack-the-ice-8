@@ -75,9 +75,46 @@ func TestRecommendDeduplicatesAndRecommends(t *testing.T) {
 	if len(sink.phrases) != 1 {
 		t.Fatalf("phrases: got %d, want 1", len(sink.phrases))
 	}
+	if sink.phrases[0].Action != domain.ActionRecommend || sink.phrases[0].Bid != 300 {
+		t.Fatalf("phrase: %+v, want recommend with bid 300", sink.phrases[0])
+	}
+	if sink.phrases[0].Speech != "Бери 300 рублей. Выгодно" {
+		t.Fatalf("speech: %q", sink.phrases[0].Speech)
+	}
 	stats := recommend.Stats(shift.ID)
 	if stats.Recommended != 1 || stats.Exposures != 2 || stats.Notifications != 1 {
 		t.Fatalf("stats: %+v", stats)
+	}
+}
+
+func TestRecommendTracksOnlyDeliveredPhrase(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	pickup := 500
+	sink := &recordingSink{}
+	recommend := NewRecommend(fakeModel{threshold: 600}, fakeSettings{}, sink)
+	recommend.SetTrackOnOffer(false)
+
+	shift := testShift()
+	if err := recommend.StartSession(context.Background(), shift); err != nil {
+		t.Fatal(err)
+	}
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &pickup}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Фраза попала в sink, но до водителя ещё не дошла.
+	if _, ok := recommend.LastOrder(shift.ID); ok {
+		t.Fatal("last order must not be set before delivery")
+	}
+
+	recommend.SetLastOrder(shift.ID, 1)
+	if order, ok := recommend.LastOrder(shift.ID); !ok || order.ID != 1 {
+		t.Fatalf("last order: %+v, ok=%v", order, ok)
 	}
 }
 
@@ -120,7 +157,7 @@ func TestRecommendPersonalEarningsFloor(t *testing.T) {
 	sink := &recordingSink{}
 	recommend := NewRecommend(
 		fakeModel{threshold: 600},
-		fakeSettings{settings: domain.DriverSettings{DesiredEarningsPerHour: 5000}},
+		fakeSettings{settings: domain.DriverSettings{DesiredEarningsPerHour: 10000}},
 		sink,
 	)
 
@@ -141,6 +178,52 @@ func TestRecommendPersonalEarningsFloor(t *testing.T) {
 
 	if len(sink.phrases) != 0 {
 		t.Fatalf("phrases: got %d, want 0", len(sink.phrases))
+	}
+	if stats := recommend.Stats(shift.ID); stats.Almost != 0 || stats.Skipped != 1 {
+		t.Fatalf("stats: %+v", stats)
+	}
+}
+
+func TestRecommendAlmostOrderSuggestsBid(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	pickup := 500
+	sink := &recordingSink{}
+	recommend := NewRecommend(
+		fakeModel{threshold: 600},
+		fakeSettings{settings: domain.DriverSettings{DesiredEarningsPerHour: 5000}},
+		sink,
+	)
+
+	shift := testShift()
+	if err := recommend.StartSession(context.Background(), shift); err != nil {
+		t.Fatal(err)
+	}
+
+	feed := domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &pickup}},
+	}
+	if err := recommend.OnFeed(context.Background(), feed); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sink.phrases) != 1 {
+		t.Fatalf("phrases: got %d, want 1", len(sink.phrases))
+	}
+	phrase := sink.phrases[0]
+	if phrase.Action != domain.ActionBid || phrase.Bid != 420 {
+		t.Fatalf("phrase: %+v, want bid 420", phrase)
+	}
+	if phrase.Text != "Почти: ставь 420 ₽" {
+		t.Fatalf("text: %q", phrase.Text)
+	}
+	if phrase.Speech != "Ставь 420 рублей." {
+		t.Fatalf("speech: %q", phrase.Speech)
+	}
+	if stats := recommend.Stats(shift.ID); stats.Almost != 1 {
+		t.Fatalf("stats: %+v", stats)
 	}
 }
 

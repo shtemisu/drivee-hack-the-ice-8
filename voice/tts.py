@@ -2,14 +2,16 @@
 
 Реализации:
   * MockTTS — короткий тон, без модели; для интеграции и тестов;
-  * PiperTTS — локальный Piper CLI с русским голосом (быстро на CPU).
+  * PiperTTS — локальный Piper с русским голосом (быстро на CPU);
+  * SileroTTS — локальная Silero TTS (естественнее, тяжелее).
 
-Выбор — через VOICE_TTS=auto|piper|mock.
+Выбор — через VOICE_TTS=auto|silero|piper|mock.
 """
 from __future__ import annotations
 
 import math
 import os
+import re
 import struct
 import sys
 import threading
@@ -17,6 +19,11 @@ import time
 from dataclasses import dataclass
 
 import audio
+
+try:
+    from num2words import num2words
+except ImportError:  # Silero/Piper прочитают цифры как получится
+    num2words = None
 
 TARGET_RATE = 16000
 
@@ -28,6 +35,17 @@ class Speech:
     engine: str
     latency_ms: int
     duration_ms: int
+
+
+def normalize_numbers(text: str) -> str:
+    """Silero не проговаривает цифры: перед синтезом заменяем их словами."""
+    if num2words is None:
+        return text
+    return re.sub(
+        r"\d+",
+        lambda match: num2words(int(match.group()), lang="ru"),
+        text,
+    )
 
 
 class MockTTS:
@@ -72,6 +90,7 @@ class PiperTTS:
 
     def synthesize(self, text: str) -> Speech:
         started = time.perf_counter()
+        text = normalize_numbers(text)
         with self._lock:
             chunks = list(self._voice.synthesize(text))
         if not chunks:
@@ -92,6 +111,65 @@ class PiperTTS:
         )
 
 
+class SileroTTS:
+    engine = "silero"
+
+    def __init__(self) -> None:
+        import torch  # noqa: PLC0415
+
+        self._torch = torch
+        self._speaker = os.getenv("SILERO_SPEAKER", "baya")
+        self._sample_rate = int(os.getenv("SILERO_SAMPLE_RATE", "48000"))
+        model_id = os.getenv("SILERO_MODEL", "v4_ru")
+
+        # Первый запуск скачивает код репозитория и модель в TORCH_HOME.
+        self._model, _ = torch.hub.load(
+            repo_or_dir="snakers4/silero-models",
+            model="silero_tts",
+            language="ru",
+            speaker=model_id,
+            trust_repo=True,
+        )
+        speakers = getattr(self._model, "speakers", [])
+        if speakers and self._speaker not in speakers:
+            raise ValueError(
+                f"SILERO_SPEAKER={self._speaker!r}, available: {', '.join(speakers)}"
+            )
+        self._lock = threading.Lock()
+
+    def synthesize(self, text: str) -> Speech:
+        started = time.perf_counter()
+        normalized = normalize_numbers(text)
+        with self._lock:
+            tensor = self._model.apply_tts(
+                text=normalized,
+                speaker=self._speaker,
+                sample_rate=self._sample_rate,
+            )
+
+        if tensor.dim() > 1:
+            tensor = tensor.squeeze()
+        pcm = (
+            tensor.clamp(-1, 1)
+            .mul(32767)
+            .clamp(-32768, 32767)
+            .to(self._torch.int16)
+            .cpu()
+            .numpy()
+            .tobytes()
+        )
+        wav = audio.pcm16_to_wav(pcm, self._sample_rate, 1)
+        duration_ms = int(len(pcm) / 2 / self._sample_rate * 1000)
+
+        return Speech(
+            wav=wav,
+            sample_rate=self._sample_rate,
+            engine=self.engine,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            duration_ms=duration_ms,
+        )
+
+
 def build_tts(name: str, model_path: str | None = None, strict: bool = False):
     name = (name or "auto").lower()
 
@@ -101,13 +179,23 @@ def build_tts(name: str, model_path: str | None = None, strict: bool = False):
     candidates: list[str]
     if name == "auto":
         candidates = ["piper"] if model_path else []
+    elif name == "silero":
+        candidates = ["silero"]
+        if not strict:
+            if model_path:
+                candidates.append("piper")
+            candidates.append("mock")
     else:
         candidates = [name]
 
     for candidate in candidates:
         try:
+            if candidate == "silero":
+                return SileroTTS()
             if candidate == "piper":
                 return PiperTTS(model_path or "")
+            if candidate == "mock":
+                return MockTTS()
         except Exception as exc:  # noqa: BLE001
             print(f"[voice] TTS {candidate} unavailable: {exc}", file=sys.stderr)
             if strict:

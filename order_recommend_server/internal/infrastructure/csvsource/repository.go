@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"personal-ai-assistant/internal/domain"
@@ -26,16 +27,32 @@ const (
 type Repository struct {
 	dataDir         string
 	notificationTTL time.Duration
+
+	// Кэш смен: первая загрузка сканирует CSV (несколько секунд),
+	// повторный session.start с той же сменой должен быть мгновенным.
+	mu    sync.Mutex
+	cache map[int]domain.Shift
 }
 
 func New(dataDir string, notificationTTL time.Duration) *Repository {
 	if notificationTTL <= 0 {
 		notificationTTL = 10 * time.Second
 	}
-	return &Repository{dataDir: dataDir, notificationTTL: notificationTTL}
+	return &Repository{
+		dataDir:         dataDir,
+		notificationTTL: notificationTTL,
+		cache:           make(map[int]domain.Shift),
+	}
 }
 
 func (r *Repository) LoadShift(ctx context.Context, shiftID int) (domain.Shift, error) {
+	r.mu.Lock()
+	cached, ok := r.cache[shiftID]
+	r.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+
 	driverID, shiftStart, shiftEnd, err := r.loadShiftMeta(ctx, shiftID)
 	if err != nil {
 		return domain.Shift{}, err
@@ -64,7 +81,7 @@ func (r *Repository) LoadShift(ctx context.Context, shiftID int) (domain.Shift, 
 		return domain.Shift{}, err
 	}
 
-	return domain.Shift{
+	shift := domain.Shift{
 		ID:            shiftID,
 		DriverID:      driverID,
 		Start:         shiftStart,
@@ -72,7 +89,16 @@ func (r *Repository) LoadShift(ctx context.Context, shiftID int) (domain.Shift, 
 		Orders:        orders,
 		Feed:          feed,
 		Notifications: notifications,
-	}, nil
+	}
+
+	r.mu.Lock()
+	if r.cache == nil {
+		r.cache = make(map[int]domain.Shift)
+	}
+	r.cache[shiftID] = shift
+	r.mu.Unlock()
+
+	return shift, nil
 }
 
 func (r *Repository) loadShiftMeta(ctx context.Context, shiftID int) (int, time.Time, time.Time, error) {

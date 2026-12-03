@@ -11,18 +11,21 @@ import (
 type Type string
 
 const (
-	Unknown      Type = "unknown"
-	Accept       Type = "accept"
-	Bid          Type = "bid"
-	Skip         Type = "skip"
-	SetMinPrice  Type = "prefs.min_price"
-	SetMaxPickup Type = "prefs.max_pickup_m"
-	IgnoreZone   Type = "prefs.ignore_zone"
-	Earnings     Type = "earnings"
-	Quiet        Type = "quiet"
-	Speak        Type = "speak"
-	ZoneAdvice   Type = "zone_advice"
-	Help         Type = "help"
+	Unknown            Type = "unknown"
+	Accept             Type = "accept"
+	Bid                Type = "bid"
+	Skip               Type = "skip"
+	SetMinPrice        Type = "prefs.min_price"
+	SetMaxPickup       Type = "prefs.max_pickup_m"
+	SetMaxDistance     Type = "prefs.max_order_distance_m"
+	SetDesiredEarnings Type = "prefs.desired_earnings"
+	SetDailyGoal       Type = "prefs.daily_goal"
+	IgnoreZone         Type = "prefs.ignore_zone"
+	Earnings           Type = "earnings"
+	Quiet              Type = "quiet"
+	Speak              Type = "speak"
+	ZoneAdvice         Type = "zone_advice"
+	Help               Type = "help"
 )
 
 type Intent struct {
@@ -89,6 +92,42 @@ func Parse(raw string) Intent {
 		result.Type = Earnings
 		return result
 
+	case hasAny(text, "хочу заработать", "цель на смену", "цель на сегодня"):
+		if value, ok := numberAfter(text); ok {
+			result.Type = SetDailyGoal
+			result.Amount = value
+			return result
+		}
+
+	case strings.Contains(text, "не беру") &&
+		(strings.Contains(text, "меньше") || strings.Contains(text, "дешевле")):
+		if value, ok := numberAfter(text); ok {
+			result.Type = SetMinPrice
+			result.Amount = value
+			return result
+		}
+
+	case strings.Contains(text, "время подачи") || strings.Contains(text, "подача"):
+		if value, ok := numberAfter(text); ok {
+			result.Type = SetMaxPickup
+			result.DistanceM = pickupMinutesToMeters(value)
+			return result
+		}
+
+	case strings.Contains(text, "в час") || strings.Contains(text, "желаемый заработок"):
+		if value, ok := numberAfter(text); ok {
+			result.Type = SetDesiredEarnings
+			result.Amount = value
+			return result
+		}
+
+	case strings.Contains(text, "дистанц") || strings.Contains(text, "поездк"):
+		if value, ok := distanceAfter(text); ok {
+			result.Type = SetMaxDistance
+			result.DistanceM = value
+			return result
+		}
+
 	case hasAny(text, "не дальше", "не более", "максимум"):
 		if value, ok := distanceAfter(text); ok {
 			result.Type = SetMaxPickup
@@ -130,7 +169,11 @@ func Parse(raw string) Intent {
 		result.Type = ZoneAdvice
 		return result
 
-	case hasAny(text, "где лучше", "куда лучше"):
+	case hasAny(text,
+		"где лучше", "куда лучше",
+		"где выгодные", "где выгодно", "где сейчас выгодные",
+		"где много заказов", "где больше заказов", "где сейчас много заказов",
+		"где спрос", "где сейчас спрос", "где сейчас больше"):
 		result.Type = ZoneAdvice
 		return result
 
@@ -207,6 +250,18 @@ func distanceAfter(text string) (int, bool) {
 	default:
 		return value, true
 	}
+}
+
+func pickupMinutesToMeters(minutes int) int {
+	if minutes <= 0 {
+		return 0
+	}
+	// Обратная формула калибровки подачи: pickup_s = 128.84 + 0.143495·м.
+	value := (float64(minutes)*60 - 128.84) / 0.143495
+	if value <= 0 {
+		return 0
+	}
+	return int(value + 0.5)
 }
 
 func zoneAfter(text string) string {
