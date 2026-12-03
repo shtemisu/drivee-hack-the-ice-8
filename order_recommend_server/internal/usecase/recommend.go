@@ -10,25 +10,50 @@ import (
 	"personal-ai-assistant/internal/domain"
 )
 
+// Источники заказа. В лог и панель попадает, откуда пришла рекомендация.
+const (
+	SourceFeed         = "feed"
+	SourceNotification = "notification"
+)
+
 // Stats — счётчики обработки смены.
 type Stats struct {
 	Snapshots     int `json:"snapshots"`
 	Notifications int `json:"notifications"`
 	Exposures     int `json:"exposures"`
+	OrdersTotal   int `json:"ordersTotal"`
+	OrdersSeen    int `json:"ordersSeen"`
+	Profitable    int `json:"profitable"`
 	Recommended   int `json:"recommended"`
 	Almost        int `json:"almost"`
 	Skipped       int `json:"skipped"`
 	Filtered      int `json:"filtered"`
 	Outliers      int `json:"outliers"`
 	Missing       int `json:"missingOrders"`
+	// Откуда пришли именно рекомендации «бери».
+	RecommendedFeed         int `json:"recommendedFeed"`
+	RecommendedNotification int `json:"recommendedNotification"`
+	// Почему выгодных по формуле больше, чем рекомендаций:
+	// часть отсеяли личные фильтры, часть стала «почти» из-за желаемого
+	// заработка или слишком дальней подачи.
+	ProfitableFiltered int `json:"profitableFiltered"`
+	ProfitableAlmost   int `json:"profitableAlmost"`
 }
 
 type session struct {
-	shift       domain.Shift
-	settings    domain.DriverSettings
-	seen        map[int]struct{}
-	stats       Stats
-	lastOrderID int
+	shift    domain.Shift
+	settings domain.DriverSettings
+	// seen — уникальные заказы для счётчиков.
+	seen map[int]struct{}
+	// announced — по этим заказам уже сказали фразу; повторно не озвучиваем.
+	// Остальные заказы переоцениваем на каждом снимке: подача и слот времени
+	// могли измениться, и заказ мог стать выгодным.
+	announced          map[int]struct{}
+	profitable         map[int]struct{}
+	profitableFiltered map[int]struct{}
+	profitableAlmost   map[int]struct{}
+	stats              Stats
+	lastOrderID        int
 }
 
 // Recommend — ядро сервиса рекомендаций.
@@ -79,9 +104,14 @@ func (r *Recommend) StartSession(ctx context.Context, shift domain.Shift) error 
 	defer r.mu.Unlock()
 
 	r.sessions[shift.ID] = &session{
-		shift:    shift,
-		settings: cloneSettings(settings),
-		seen:     make(map[int]struct{}),
+		shift:              shift,
+		settings:           cloneSettings(settings),
+		seen:               make(map[int]struct{}),
+		announced:          make(map[int]struct{}),
+		profitable:         make(map[int]struct{}),
+		profitableFiltered: make(map[int]struct{}),
+		profitableAlmost:   make(map[int]struct{}),
+		stats:              Stats{OrdersTotal: len(shift.Orders)},
 	}
 	return nil
 }
@@ -105,7 +135,7 @@ func (r *Recommend) OnFeed(ctx context.Context, snapshot domain.FeedSnapshot) er
 	s.stats.Snapshots++
 	for _, offer := range snapshot.Offers {
 		if err := r.handle(ctx, s, offer.OrderID, offer.PickupMeters(),
-			snapshot.TS, snapshot.AvailableUntil); err != nil {
+			snapshot.TS, snapshot.AvailableUntil, SourceFeed); err != nil {
 			return err
 		}
 	}
@@ -122,7 +152,7 @@ func (r *Recommend) OnNotification(ctx context.Context, n domain.Notification) e
 	}
 
 	s.stats.Notifications++
-	return r.handle(ctx, s, n.OrderID, n.PickupM, n.SentTS, n.ExpiresAt)
+	return r.handle(ctx, s, n.OrderID, n.PickupM, n.SentTS, n.ExpiresAt, SourceNotification)
 }
 
 func (r *Recommend) handle(
@@ -131,51 +161,96 @@ func (r *Recommend) handle(
 	orderID int,
 	pickupM int,
 	eventTS, availableUntil time.Time,
+	source string,
 ) error {
 	s.stats.Exposures++
 
-	if _, exists := s.seen[orderID]; exists {
+	// По этому заказу уже сказали «бери»/«почти» — не повторяемся.
+	if _, announced := s.announced[orderID]; announced {
 		return nil
 	}
-	s.seen[orderID] = struct{}{}
+
+	firstSeen := false
+	if _, exists := s.seen[orderID]; !exists {
+		s.seen[orderID] = struct{}{}
+		s.stats.OrdersSeen = len(s.seen)
+		firstSeen = true
+	}
 
 	order, ok := s.shift.Orders[orderID]
 	if !ok {
-		s.stats.Missing++
+		if firstSeen {
+			s.stats.Missing++
+		}
 		return nil
 	}
 	if order.IsOutlier() {
-		s.stats.Outliers++
+		if firstSeen {
+			s.stats.Outliers++
+		}
 		return nil
 	}
 
 	evaluation := domain.Evaluate(order, pickupM, eventTS, r.model)
+	if evaluation.Profitable {
+		if _, counted := s.profitable[orderID]; !counted {
+			s.profitable[orderID] = struct{}{}
+			s.stats.Profitable++
+		}
+	}
 	if !evaluation.PriceOK {
-		s.stats.Skipped++
+		if firstSeen {
+			s.stats.Skipped++
+		}
 		return nil
 	}
 
 	// Настройки только сужают список. Если заказ не прошёл глобальное
 	// правило — молчим, даже если он идеально подходит водителю.
-	if !s.settings.Allows(order, pickupM) {
+	// В режиме стандартной формулы личные фильтры полностью игнорируются.
+	personal := !s.settings.DisablePersonalSettings
+	if personal && !s.settings.Allows(order, pickupM) {
+		if evaluation.Profitable {
+			if _, counted := s.profitableFiltered[orderID]; !counted {
+				s.profitableFiltered[orderID] = struct{}{}
+				s.stats.ProfitableFiltered++
+			}
+		}
 		s.stats.Filtered++
 		return nil
 	}
 
 	threshold := evaluation.Threshold
-	if s.settings.DesiredEarningsPerHour > threshold {
-		threshold = s.settings.DesiredEarningsPerHour
+	bidSettings := domain.DriverSettings{}
+	priority := 0
+	if personal {
+		if s.settings.DesiredEarningsPerHour > threshold {
+			threshold = s.settings.DesiredEarningsPerHour
+		}
+		bidSettings = s.settings
+		priority = s.settings.Priority(order)
 	}
 
 	if availableUntil.IsZero() {
 		availableUntil = eventTS
 	}
 
-	bid := suggestedBid(order, pickupM, eventTS, threshold, r.model, s.settings)
+	bid := suggestedBid(order, pickupM, eventTS, threshold, r.model, bidSettings)
 
 	// Заказ не дотягивает до порога, но ставка может его вытянуть.
 	// Показываем только разумные надбавки, иначе это уже другой заказ.
 	if evaluation.Rate < threshold {
+		if evaluation.Profitable {
+			if _, counted := s.profitableAlmost[orderID]; !counted {
+				s.profitableAlmost[orderID] = struct{}{}
+				s.stats.ProfitableAlmost++
+			}
+		}
+		// Далеко на подачу — даже надбавка не делает заказ привлекательным.
+		if pickupM > maxAlmostPickupM {
+			s.stats.Skipped++
+			return nil
+		}
 		if bid <= order.PassengerPrice ||
 			float64(bid) > float64(order.PassengerPrice)*maxAlmostBidPremium {
 			s.stats.Skipped++
@@ -188,10 +263,11 @@ func (r *Recommend) handle(
 			Speech:         fmt.Sprintf("Ставь %d %s.", bid, rublesWord(bid)),
 			Action:         domain.ActionBid,
 			Bid:            bid,
+			Source:         source,
 			EventTS:        eventTS,
 			AvailableUntil: availableUntil,
 			Rate:           evaluation.Rate,
-			Priority:       s.settings.Priority(order),
+			Priority:       priority,
 		}
 
 		if r.trackOnOffer {
@@ -200,6 +276,7 @@ func (r *Recommend) handle(
 		if err := r.sink.Offer(ctx, phrase); err != nil {
 			return fmt.Errorf("offer bid phrase for order %d: %w", orderID, err)
 		}
+		s.announced[orderID] = struct{}{}
 		s.stats.Almost++
 		return nil
 	}
@@ -210,10 +287,11 @@ func (r *Recommend) handle(
 		Speech:         fmt.Sprintf("Бери %d %s. Выгодно", order.PassengerPrice, rublesWord(order.PassengerPrice)),
 		Action:         domain.ActionRecommend,
 		Bid:            bid,
+		Source:         source,
 		EventTS:        eventTS,
 		AvailableUntil: availableUntil,
 		Rate:           evaluation.Rate,
-		Priority:       s.settings.Priority(order),
+		Priority:       priority,
 	}
 
 	// Запоминаем заказ до озвучки: если TTS упал, водитель всё равно
@@ -225,13 +303,26 @@ func (r *Recommend) handle(
 	if err := r.sink.Offer(ctx, phrase); err != nil {
 		return fmt.Errorf("offer phrase for order %d: %w", orderID, err)
 	}
+	s.announced[orderID] = struct{}{}
 	s.stats.Recommended++
+	if source == SourceNotification {
+		s.stats.RecommendedNotification++
+	} else {
+		s.stats.RecommendedFeed++
+	}
 	return nil
 }
 
 // maxAlmostBidPremium — максимальная надбавка к цене пассажира,
 // при которой ещё имеет смысл советовать ставку.
 const maxAlmostBidPremium = 1.5
+
+// maxAlmostPickupM — дальше этой подачи не советуем «почти»-ставку.
+// По данным реальных ставок 88% ставок делают при подаче до 2 км,
+// а дальше 3 км — меньше 5%. Поднимать цену на 10–20%, чтобы ехать
+// 10+ минут на подачу, обычно невыгодно даже если rate дотягивает
+// до порога. Для настоящих «бери» ограничения нет: там rate уже высокий.
+const maxAlmostPickupM = 2000
 
 // suggestedBid считает минимальную ставку, при которой rate дотянет
 // до порога водителя. Ниже цены пассажира не опускаемся: в данных
@@ -245,7 +336,7 @@ func suggestedBid(
 	settings domain.DriverSettings,
 ) int {
 	pickupS := model.PickupSeconds(pickupM)
-	idleS := model.IdleSeconds(order.ToZone, at)
+	idleS := model.IdleSeconds(order.ToZone, domain.ArrivalTime(order, pickupS, at))
 	denom := pickupS + float64(order.TripDurationS) + idleS
 
 	value := order.PassengerPrice

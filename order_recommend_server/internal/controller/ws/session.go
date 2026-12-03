@@ -57,6 +57,7 @@ type session struct {
 	lastAdviceAt time.Time
 	timeTipSent  bool
 	restReminded bool
+	lastStats    usecase.Stats
 }
 
 func newSession(controller *Controller, conn *websocket.Conn) *session {
@@ -108,7 +109,7 @@ func (s *session) handle(raw []byte) error {
 			return err
 		}
 		s.observe(snapshot.DriverZone, snapshot.TS)
-		return nil
+		return s.sendStats()
 
 	case "notification":
 		var message notificationMessage
@@ -126,7 +127,7 @@ func (s *session) handle(raw []byte) error {
 			return err
 		}
 		s.observe(notification.DriverZone, notification.SentTS)
-		return nil
+		return s.sendStats()
 
 	case "driver.command":
 		var message commandMessage
@@ -182,9 +183,16 @@ func (s *session) start(message startMessage) error {
 	s.driverID = shift.DriverID
 	s.mode = message.Mode
 	s.voice = s.controller.deps.Voice
-	// Голосом отвечаем только в speech-режиме. В decision-режиме
-	// команды можно распознавать, но ответы идут текстом.
-	s.tts = s.mode == "speech" && s.voice != nil
+
+	settings, err := s.controller.deps.Settings.Get(s.ctx, shift.DriverID)
+	if err != nil {
+		settings = domain.DefaultDriverSettings()
+	}
+	settings = domain.NormalizeDriverSettings(settings)
+
+	// Голосом отвечаем только в speech-режиме и только если водитель
+	// не выключил голосового ассистента в настройках.
+	s.tts = s.mode == "speech" && s.voice != nil && settings.VoiceEnabled
 
 	runCtx, cancel := context.WithCancel(s.ctx)
 	s.cancel = cancel
@@ -230,12 +238,6 @@ func (s *session) start(message startMessage) error {
 	}
 	s.started = true
 
-	settings, err := s.controller.deps.Settings.Get(s.ctx, shift.DriverID)
-	if err != nil {
-		settings = domain.DefaultDriverSettings()
-	}
-	settings = domain.NormalizeDriverSettings(settings)
-
 	if err := s.send(readyMessage{
 		Type:      "session.ready",
 		SessionID: s.id,
@@ -245,10 +247,17 @@ func (s *session) start(message startMessage) error {
 	}); err != nil {
 		return err
 	}
-	return s.sendState()
+	if err := s.sendState(); err != nil {
+		return err
+	}
+	return s.sendStats()
 }
 
 func (s *session) command(message commandMessage) error {
+	return s.commandAt(message, time.Time{}, false)
+}
+
+func (s *session) commandAt(message commandMessage, spokenAt time.Time, auto bool) error {
 	if !s.started {
 		return errNotStarted
 	}
@@ -261,7 +270,7 @@ func (s *session) command(message commandMessage) error {
 		return err
 	}
 
-	result, handleErr := s.dispatcher.Handle(s.ctx, message.Text, eventTS)
+	result, handleErr := s.dispatcher.HandleAt(s.ctx, message.Text, eventTS, spokenAt, auto)
 	if result.Text != "" {
 		if err := s.reply(result, eventTS); err != nil {
 			return err
@@ -352,11 +361,15 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 		}, eventTS)
 	}
 
-	return s.command(commandMessage{
+	spokenAt := time.Time{}
+	if message.FinishedAtMs > 0 {
+		spokenAt = time.UnixMilli(message.FinishedAtMs)
+	}
+	return s.commandAt(commandMessage{
 		Type: "driver.command",
 		Text: text,
 		TS:   eventTS.Format(eventTimeLayout),
-	})
+	}, spokenAt, message.Auto)
 }
 
 // reply отправляет ответ на команду. Ответ идёт напрямую, минуя очередь
@@ -425,6 +438,7 @@ func (s *session) applySettings(settings domain.DriverSettings) error {
 	if s.dispatcher != nil {
 		s.dispatcher.SetPrefs(settings)
 	}
+	s.tts = s.mode == "speech" && s.voice != nil && settings.VoiceEnabled
 
 	return s.send(settingsMessage{
 		Type:      "session.settings",
@@ -544,6 +558,23 @@ func (s *session) sendState() error {
 	})
 }
 
+// sendStats отправляет счётчики только когда они изменились.
+func (s *session) sendStats() error {
+	if s.recommend == nil {
+		return nil
+	}
+	stats := s.recommend.Stats(s.shiftID)
+	if stats == s.lastStats {
+		return nil
+	}
+	s.lastStats = stats
+	return s.send(statsMessage{
+		Type:      "session.stats",
+		SessionID: s.id,
+		Stats:     stats,
+	})
+}
+
 func (s *session) sendPhrase(phrase domain.Phrase, started time.Time, audioURL string) error {
 	eventTS := phrase.EventTS
 	if eventTS.IsZero() {
@@ -557,6 +588,7 @@ func (s *session) sendPhrase(phrase domain.Phrase, started time.Time, audioURL s
 		Action:    string(phrase.Action),
 		Text:      phrase.Text,
 		Bid:       phrase.Bid,
+		Source:    phrase.Source,
 		TS:        eventTS.Format(eventTimeLayout),
 		StartedAt: started.Format(startedTimeLayout),
 		AudioURL:  audioURL,

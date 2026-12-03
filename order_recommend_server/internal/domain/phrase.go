@@ -27,7 +27,8 @@ type Phrase struct {
 	// Piper читает плохо, поэтому для TTS держим отдельный текст.
 	Speech         string
 	Action         Action
-	Bid            int // предложенная ставка, 0 — не советуем
+	Bid            int    // предложенная ставка, 0 — не советуем
+	Source         string // feed | notification — откуда пришёл заказ
 	EventTS        time.Time
 	AvailableUntil time.Time
 	Rate           float64

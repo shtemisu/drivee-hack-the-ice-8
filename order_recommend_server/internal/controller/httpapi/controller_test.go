@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,6 +73,45 @@ func TestListShiftsNotConfigured(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLogEntries(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.csv")
+	writeFile(t, dir, "log.csv",
+		"ts,speaker,order_id,action,bid,text,real_ts\n"+
+			"2025-12-01 00:00:14,assistant,1644959,recommend,200,\"Бери: 1.0 км, 200 ₽\",2026-12-03 18:55:41.469\n")
+
+	rec := get(t, New(nil, "", path).Handler(), "/api/log")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var response logResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(response.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(response.Entries))
+	}
+	entry := response.Entries[0]
+	if entry.OrderID != 1644959 || entry.Action != "recommend" || entry.Bid != 200 {
+		t.Fatalf("entry = %+v", entry)
+	}
+	if entry.Text != "Бери: 1.0 км, 200 ₽" {
+		t.Fatalf("text = %q", entry.Text)
+	}
+}
+
+func TestLogEntriesMissingFile(t *testing.T) {
+	rec := get(t, New(nil, "", filepath.Join(t.TempDir(), "missing.csv")).Handler(), "/api/log")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"entries":[]}` {
+		t.Fatalf("body = %q", got)
 	}
 }
 

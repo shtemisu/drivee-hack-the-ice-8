@@ -2,14 +2,23 @@ import { MenuIcon, SettingsIcon } from "./Icons";
 
 type Props = {
   available: boolean;
+  logsOpen: boolean;
   onToggle: () => void;
   onSettings: () => void;
+  onLogs: () => void;
 };
 
-export function TopBar({ available, onToggle, onSettings }: Props) {
+export function TopBar({ available, logsOpen, onToggle, onSettings, onLogs }: Props) {
   return (
     <header className="topbar">
-      <button className="icon-btn" type="button" aria-label="Меню">
+      <button
+        className={`icon-btn${logsOpen ? " is-active" : ""}`}
+        type="button"
+        aria-label="Логи смены"
+        title="Логи смены"
+        aria-pressed={logsOpen}
+        onClick={onLogs}
+      >
         <MenuIcon />
       </button>
 

@@ -12,10 +12,8 @@ import {
 
 type Props = {
   settings: DriverSettingsView | undefined;
-  quiet: boolean;
   onClose: () => void;
   onApply: (settings: DriverSettingsView) => void;
-  onVoiceToggle: (enabled: boolean) => void;
   recording: boolean;
   micAvailable: boolean;
   micError?: string;
@@ -32,15 +30,19 @@ type Form = {
   pickupMin: number;
   rating: number;
   goal: number;
+  voiceEnabled: boolean;
+  disablePersonalSettings: boolean;
 };
 
 const DEFAULTS: Form = {
-  minPrice: 300,
+  minPrice: 200,
   earnings: 600,
   distanceKm: 5,
   pickupMin: 5,
   rating: 4.8,
   goal: 0,
+  voiceEnabled: true,
+  disablePersonalSettings: false,
 };
 
 function isEmpty(settings: DriverSettingsView | undefined) {
@@ -59,6 +61,9 @@ function toForm(settings: DriverSettingsView | undefined): Form {
       ...DEFAULTS,
       rating: settings?.minPassengerRating || DEFAULTS.rating,
       goal: settings?.dailyEarningsGoal || 0,
+      voiceEnabled: settings?.voiceEnabled ?? DEFAULTS.voiceEnabled,
+      disablePersonalSettings:
+        settings?.disablePersonalSettings ?? DEFAULTS.disablePersonalSettings,
     };
   }
   const value = settings as DriverSettingsView;
@@ -72,6 +77,8 @@ function toForm(settings: DriverSettingsView | undefined): Form {
         : 0,
     rating: value.minPassengerRating,
     goal: value.dailyEarningsGoal,
+    voiceEnabled: value.voiceEnabled,
+    disablePersonalSettings: value.disablePersonalSettings,
   };
 }
 
@@ -81,10 +88,8 @@ function pickupMinutesToMeters(minutes: number) {
 
 export function SettingsPanel({
   settings,
-  quiet,
   onClose,
   onApply,
-  onVoiceToggle,
   recording,
   micAvailable,
   micError,
@@ -121,8 +126,28 @@ export function SettingsPanel({
       priorityZones: settings?.priorityZones ?? [],
       minPassengerRating: Math.min(5, Math.max(0, form.rating)),
       dailyEarningsGoal: Math.max(0, Math.round(form.goal)),
+      voiceEnabled: form.voiceEnabled,
+      disablePersonalSettings: form.disablePersonalSettings,
     });
     dirty.current = false;
+  }
+
+  function toggleVoice() {
+    dirty.current = true;
+    setForm((current) => ({ ...current, voiceEnabled: !current.voiceEnabled }));
+  }
+
+  function toggleStandard() {
+    dirty.current = true;
+    setForm((current) => ({
+      ...current,
+      disablePersonalSettings: !current.disablePersonalSettings,
+    }));
+  }
+
+  function confirm() {
+    commit();
+    onClose();
   }
 
   const heard = transcript?.text.trim();
@@ -145,17 +170,37 @@ export function SettingsPanel({
           <AiStarsIcon className="settings-row__icon" />
           <span className="settings-row__label">Голосовой ИИ-ассистент</span>
           <button
-            className={`switch${quiet ? "" : " is-on"}`}
+            className={`switch${form.voiceEnabled ? " is-on" : ""}`}
             type="button"
-            aria-pressed={!quiet}
+            aria-pressed={form.voiceEnabled}
             aria-label="Голосовой ИИ-ассистент"
-            onClick={() => onVoiceToggle(quiet)}
+            onClick={toggleVoice}
           >
             <span className="switch__knob" />
           </button>
         </div>
 
-        <label className="settings-row">
+        <div className="settings-row">
+          <span className="settings-row__ruble">ƒ</span>
+          <span className="settings-row__label">Стандартная формула</span>
+          <button
+            className={`switch${form.disablePersonalSettings ? " is-on" : ""}`}
+            type="button"
+            aria-pressed={form.disablePersonalSettings}
+            aria-label="Использовать стандартную формулу"
+            onClick={toggleStandard}
+          >
+            <span className="switch__knob" />
+          </button>
+        </div>
+
+        {form.disablePersonalSettings && (
+          <p className="settings-hint">
+            Цена ≥ рекомендованной, rate ≥ p40. Личные фильтры не применяются.
+          </p>
+        )}
+
+        <label className={`settings-row${form.disablePersonalSettings ? " is-disabled" : ""}`}>
           <span className="settings-row__ruble">₽</span>
           <span className="settings-row__label">Минимальная цена</span>
           <input
@@ -164,8 +209,8 @@ export function SettingsPanel({
             min="0"
             step="10"
             value={form.minPrice}
+            disabled={form.disablePersonalSettings}
             onChange={(event) => update("minPrice", event.target.value)}
-            onBlur={commit}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.currentTarget.blur();
@@ -174,7 +219,7 @@ export function SettingsPanel({
           />
         </label>
 
-        <label className="settings-row">
+        <label className={`settings-row${form.disablePersonalSettings ? " is-disabled" : ""}`}>
           <IncomeIcon className="settings-row__icon" />
           <span className="settings-row__label">Желаемый заработок в час</span>
           <input
@@ -183,8 +228,8 @@ export function SettingsPanel({
             min="0"
             step="50"
             value={form.earnings}
+            disabled={form.disablePersonalSettings}
             onChange={(event) => update("earnings", event.target.value)}
-            onBlur={commit}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.currentTarget.blur();
@@ -193,7 +238,7 @@ export function SettingsPanel({
           />
         </label>
 
-        <label className="settings-row">
+        <label className={`settings-row${form.disablePersonalSettings ? " is-disabled" : ""}`}>
           <RouteIcon className="settings-row__icon" />
           <span className="settings-row__label">Максимальная дистанция</span>
           <span className="settings-row__unit">
@@ -203,8 +248,8 @@ export function SettingsPanel({
               min="0"
               step="0.5"
               value={form.distanceKm}
+              disabled={form.disablePersonalSettings}
               onChange={(event) => update("distanceKm", event.target.value)}
-              onBlur={commit}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.currentTarget.blur();
@@ -215,7 +260,7 @@ export function SettingsPanel({
           </span>
         </label>
 
-        <label className="settings-row">
+        <label className={`settings-row${form.disablePersonalSettings ? " is-disabled" : ""}`}>
           <ClockIcon className="settings-row__icon" />
           <span className="settings-row__label">Время подачи</span>
           <span className="settings-row__unit">
@@ -225,8 +270,8 @@ export function SettingsPanel({
               min="0"
               step="1"
               value={form.pickupMin}
+              disabled={form.disablePersonalSettings}
               onChange={(event) => update("pickupMin", event.target.value)}
-              onBlur={commit}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.currentTarget.blur();
@@ -237,7 +282,7 @@ export function SettingsPanel({
           </span>
         </label>
 
-        <label className="settings-row">
+        <label className={`settings-row${form.disablePersonalSettings ? " is-disabled" : ""}`}>
           <StarIcon className="settings-row__icon" />
           <span className="settings-row__label">Минимальный рейтинг пассажира</span>
           <input
@@ -247,8 +292,8 @@ export function SettingsPanel({
             max="5"
             step="0.1"
             value={form.rating}
+            disabled={form.disablePersonalSettings}
             onChange={(event) => update("rating", event.target.value)}
-            onBlur={commit}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.currentTarget.blur();
@@ -267,7 +312,6 @@ export function SettingsPanel({
             step="500"
             value={form.goal}
             onChange={(event) => update("goal", event.target.value)}
-            onBlur={commit}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.currentTarget.blur();
@@ -304,6 +348,10 @@ export function SettingsPanel({
         >
           {recording ? <WaveformIcon className="waveform" /> : <MicIcon className="waveform" />}
           <span aria-live="polite">{voiceText}</span>
+        </button>
+
+        <button className="btn btn--primary settings-confirm" type="button" onClick={confirm}>
+          Подтвердить
         </button>
       </div>
     </div>

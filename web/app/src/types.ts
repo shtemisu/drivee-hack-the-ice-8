@@ -75,9 +75,11 @@ export interface DriverSettingsView {
   priorityZones: ZoneId[];
   minPassengerRating: number;
   dailyEarningsGoal: number;
+  voiceEnabled: boolean;
+  disablePersonalSettings: boolean;
 }
 
-export type AssistantAction = "idle" | "sent" | "skipped";
+export type AssistantAction = "idle" | "sent" | "accepted" | "skipped";
 
 // --- WebSocket -------------------------------------------------------
 
@@ -86,7 +88,14 @@ export type ClientMessage =
   | { type: "feed"; event: FeedEvent }
   | { type: "notification"; event: NotificationEvent }
   | { type: "driver.command"; text: string; ts: string }
-  | { type: "audio.command"; audioBase64: string; sampleRate: number; ts: string }
+  | {
+      type: "audio.command";
+      audioBase64: string;
+      sampleRate: number;
+      ts: string;
+      finishedAtMs?: number;
+      auto?: boolean;
+    }
   | { type: "settings.update"; settings: DriverSettingsView }
   | { type: "playback.pause" }
   | { type: "playback.resume" }
@@ -99,9 +108,36 @@ export interface PhraseMessage {
   action: "recommend" | "bid" | "announce" | "info" | "advice";
   text: string;
   bid: number;
+  // Откуда пришла рекомендация: лента или смарт-уведомление.
+  source?: "feed" | "notification";
   ts: string;
   startedAt: string;
   audioUrl?: string;
+}
+
+export interface RecommendStats {
+  snapshots: number;
+  notifications: number;
+  exposures: number;
+  ordersTotal: number;
+  ordersSeen: number;
+  profitable: number;
+  recommended: number;
+  almost: number;
+  skipped: number;
+  filtered: number;
+  outliers: number;
+  missingOrders: number;
+  recommendedFeed: number;
+  recommendedNotification: number;
+  profitableFiltered: number;
+  profitableAlmost: number;
+}
+
+export interface StatsMessage {
+  type: "session.stats";
+  sessionId: string;
+  stats: RecommendStats;
 }
 
 export interface TranscriptMessage {
@@ -145,9 +181,22 @@ export type ServerMessage =
   | PhraseMessage
   | TranscriptMessage
   | StateMessage
+  | StatsMessage
   | SettingsMessage
   | ReadyMessage
   | ErrorMessage;
+
+// --- Панель логов ----------------------------------------------------
+
+export interface LogEntry {
+  ts: string;
+  speaker: "assistant" | "driver" | string;
+  orderId: number;
+  action: string;
+  bid: number;
+  text: string;
+  realTs: string;
+}
 
 // --- Модель карточки на экране --------------------------------------
 
@@ -160,6 +209,10 @@ export interface Order {
   pickupKm: string;
   price: number;
   suggest: number;
+  // true только если ассистент реально назвал ставку. Иначе карточка
+  // не должна писать «Ставка N»: recommended_price — не наша ставка.
+  bidSuggested: boolean;
+  // Км до подачи. null — подача неизвестна, показываем «—».
   distance: string;
   best?: boolean;
 }

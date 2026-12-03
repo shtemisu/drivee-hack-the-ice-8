@@ -9,7 +9,12 @@ type Props = {
 };
 
 export function OrderCard({ order, selected, onSelect }: Props) {
-  const className = ["order", order.best ? "order--best" : "", selected ? "is-selected" : ""]
+  const almost = order.bidSuggested && order.suggest > order.price;
+  const className = [
+    "order",
+    order.best ? (almost ? "order--almost" : "order--best") : "",
+    selected ? "is-selected" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 
@@ -29,9 +34,9 @@ export function OrderCard({ order, selected, onSelect }: Props) {
       onKeyDown={handleKeyDown}
     >
       {order.best && (
-        <div className="order__best-badge">
+        <div className={`order__best-badge${almost ? " order__best-badge--almost" : ""}`}>
           <SpeakerIcon />
-          {order.suggest > order.price ? `Ставка ${order.suggest} ₽` : "Выгодный заказ"}
+          {almost ? `Почти · ставь ${order.suggest} ₽` : "Выгодный заказ"}
         </div>
       )}
 

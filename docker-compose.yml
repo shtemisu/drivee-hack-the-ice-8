@@ -11,7 +11,7 @@ services:
       VOICE_TTS: silero
       VOSK_MODEL_PATH: /models/vosk/vosk-model-small-ru-0.22
       SILERO_MODEL: ${SILERO_MODEL:-v4_ru}
-      SILERO_SPEAKER: ${SILERO_SPEAKER:-baya}
+      SILERO_SPEAKER: ${SILERO_SPEAKER:-eugene}
       SILERO_SAMPLE_RATE: "48000"
       TORCH_HOME: /models/torch
       # Запасной локальный голос, если Silero не загрузилась.

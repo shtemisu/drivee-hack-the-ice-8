@@ -6,7 +6,15 @@ export type MicStatus = "idle" | "recording" | "denied" | "unsupported";
 const MAX_RECORD_MS = 8000;
 const MIN_RECORD_S = 0.25;
 
-export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number) => void) {
+export function useMicrophone(
+  onAudio: (
+    audioBase64: string,
+    sampleRate: number,
+    finishedAtMs: number,
+    durationMs: number,
+    auto: boolean,
+  ) => void,
+) {
   const [status, setStatus] = useState<MicStatus>("idle");
   const [error, setError] = useState<string>();
 
@@ -23,6 +31,9 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
   const sampleRateRef = useRef(16000);
   const timerRef = useRef<number | undefined>(undefined);
   const activeRef = useRef(false);
+  const autoStopRef = useRef(false);
+  const speechRef = useRef(false);
+  const lastVoiceRef = useRef(0);
   const stopRef = useRef<() => void>(() => {});
 
   const updateStatus = useCallback((next: MicStatus) => {
@@ -58,11 +69,16 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
       return;
     }
 
+    const finishedAtMs = Date.now();
     const hadProcessor = processorRef.current !== null;
+    const wasAuto = autoStopRef.current;
+    const hadSpeech = speechRef.current;
     const chunks = chunksRef.current;
     const sampleRate = sampleRateRef.current;
     chunksRef.current = [];
     activeRef.current = false;
+    autoStopRef.current = false;
+    speechRef.current = false;
 
     release();
     updateStatus("idle");
@@ -70,19 +86,42 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
     if (!hadProcessor) {
       return;
     }
-
-    const samples = mergeChunks(chunks);
-    if (samples.length / sampleRate < MIN_RECORD_S) {
-      setError("Слишком коротко — скажите ещё раз");
+    if (wasAuto && !hadSpeech) {
       return;
     }
 
-    onAudioRef.current(toBase64(encodeWav(samples, sampleRate)), sampleRate);
+    const samples = mergeChunks(chunks);
+    if (samples.length / sampleRate < MIN_RECORD_S) {
+      if (!wasAuto) {
+        setError("Слишком коротко — скажите ещё раз");
+      }
+      return;
+    }
+
+    onAudioRef.current(
+      toBase64(encodeWav(samples, sampleRate)),
+      sampleRate,
+      finishedAtMs,
+      Math.round((samples.length / sampleRate) * 1000),
+      wasAuto,
+    );
+  }, [release, updateStatus]);
+
+  const cancel = useCallback(() => {
+    if (statusRef.current !== "recording") {
+      return;
+    }
+    activeRef.current = false;
+    autoStopRef.current = false;
+    speechRef.current = false;
+    chunksRef.current = [];
+    release();
+    updateStatus("idle");
   }, [release, updateStatus]);
 
   stopRef.current = stop;
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (autoStop = false) => {
     if (statusRef.current === "recording") {
       return;
     }
@@ -100,6 +139,9 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
     setError(undefined);
     updateStatus("recording");
     activeRef.current = true;
+    autoStopRef.current = autoStop;
+    speechRef.current = false;
+    lastVoiceRef.current = 0;
     chunksRef.current = [];
 
     try {
@@ -136,6 +178,24 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
         }
         const input = event.inputBuffer.getChannelData(0);
         chunksRef.current.push(new Float32Array(input));
+
+        if (!autoStopRef.current) {
+          return;
+        }
+
+        let sum = 0;
+        for (let index = 0; index < input.length; index += 1) {
+          sum += input[index] * input[index];
+        }
+        const rms = Math.sqrt(sum / input.length);
+        const now = performance.now();
+
+        if (rms > 0.02) {
+          speechRef.current = true;
+          lastVoiceRef.current = now;
+        } else if (speechRef.current && now - lastVoiceRef.current > 900) {
+          stopRef.current();
+        }
       };
 
       source.connect(processor);
@@ -177,5 +237,5 @@ export function useMicrophone(onAudio: (audioBase64: string, sampleRate: number)
     };
   }, [release]);
 
-  return { status, error, start, stop, toggle };
+  return { status, error, start, stop, cancel, toggle };
 }

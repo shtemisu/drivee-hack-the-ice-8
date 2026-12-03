@@ -142,6 +142,17 @@ func Parse(raw string) Intent {
 			return result
 		}
 
+	// STT small-модель часто проглатывает «от»: «только триста рублей».
+	case (strings.Contains(text, "только") || strings.Contains(text, "от")) &&
+		!hasAny(text, "ставь", "поставь", "предложи", "ставка"):
+		if strings.Contains(text, "руб") {
+			if value, ok := numberAfter(text); ok {
+				result.Type = SetMinPrice
+				result.Amount = value
+				return result
+			}
+		}
+
 	case hasAny(text, "игнорируй", "исключи", "в область не беру") ||
 		(strings.Contains(text, "не бери") &&
 			(strings.Contains(text, "зон") || strings.Contains(text, "област"))):

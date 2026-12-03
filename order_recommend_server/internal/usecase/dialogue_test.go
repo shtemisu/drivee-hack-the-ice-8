@@ -157,6 +157,38 @@ func TestDispatcherBid(t *testing.T) {
 	}
 }
 
+func TestDispatcherRejectsNoiseBid(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	result := f.handle(t, "ставь 2")
+
+	if result.Bid != 0 {
+		t.Fatalf("bid: got %d, want 0", result.Bid)
+	}
+	if result.Text != "Слишком низкая ставка" {
+		t.Fatalf("text: %q", result.Text)
+	}
+}
+
+func TestDispatcherAutoIgnoresNonOrderCommands(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	result, err := f.dispatcher.HandleAt(context.Background(), "только от 300 рублей", at, time.Time{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "" {
+		t.Fatalf("auto command must be silent, got %q", result.Text)
+	}
+	if f.store.settings.MinPrice == 300 {
+		t.Fatal("auto microphone must not change settings")
+	}
+}
+
 func TestDispatcherBidWithoutNumberUsesRecommendedPrice(t *testing.T) {
 	f := newDispatcherFixture(t, domain.DriverSettings{})
 	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)

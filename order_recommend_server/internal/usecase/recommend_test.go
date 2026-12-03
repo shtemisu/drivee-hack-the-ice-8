@@ -87,6 +87,99 @@ func TestRecommendDeduplicatesAndRecommends(t *testing.T) {
 	}
 }
 
+func TestRecommendReevaluatesWhenPickupImproves(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	sink := &recordingSink{}
+	recommend := NewRecommend(
+		fakeModel{threshold: 600},
+		fakeSettings{settings: domain.DriverSettings{MaxPickupM: 1200}},
+		sink,
+	)
+
+	shift := testShift()
+	if err := recommend.StartSession(context.Background(), shift); err != nil {
+		t.Fatal(err)
+	}
+
+	// Сначала заказ далеко — личный фильтр подачи его отсекает.
+	far := 1600
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &far}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.phrases) != 0 {
+		t.Fatalf("far order must be filtered, got %+v", sink.phrases)
+	}
+
+	// Потом тот же заказ в пределах 1.2 км — должен быть рекомендован.
+	close := 500
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at.Add(5 * time.Second),
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &close}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.phrases) != 1 || sink.phrases[0].Action != domain.ActionRecommend {
+		t.Fatalf("phrases: %+v, want one recommend", sink.phrases)
+	}
+
+	// Повторно тот же заказ уже не озвучиваем.
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at.Add(10 * time.Second),
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &close}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.phrases) != 1 {
+		t.Fatalf("phrases after repeat: %+v", sink.phrases)
+	}
+}
+
+func TestRecommendSkipsAlmostBidForFarPickup(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	sink := &recordingSink{}
+	recommend := NewRecommend(fakeModel{threshold: 4000}, fakeSettings{}, sink)
+
+	shift := testShift()
+	if err := recommend.StartSession(context.Background(), shift); err != nil {
+		t.Fatal(err)
+	}
+
+	far := 4000
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &far}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.phrases) != 0 {
+		t.Fatalf("far almost order must be silent, got %+v", sink.phrases)
+	}
+
+	close := 500
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at.Add(5 * time.Second),
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &close}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.phrases) != 1 || sink.phrases[0].Action != domain.ActionBid {
+		t.Fatalf("phrases: %+v, want one bid", sink.phrases)
+	}
+}
+
 func TestRecommendTracksOnlyDeliveredPhrase(t *testing.T) {
 	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
 	pickup := 500
@@ -115,6 +208,37 @@ func TestRecommendTracksOnlyDeliveredPhrase(t *testing.T) {
 	recommend.SetLastOrder(shift.ID, 1)
 	if order, ok := recommend.LastOrder(shift.ID); !ok || order.ID != 1 {
 		t.Fatalf("last order: %+v, ok=%v", order, ok)
+	}
+}
+
+func TestRecommendStandardFormulaIgnoresPersonalFilters(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	pickup := 500
+	sink := &recordingSink{}
+	recommend := NewRecommend(
+		fakeModel{threshold: 600},
+		fakeSettings{settings: domain.DriverSettings{
+			MinPrice:                400,
+			DisablePersonalSettings: true,
+		}},
+		sink,
+	)
+
+	shift := testShift()
+	if err := recommend.StartSession(context.Background(), shift); err != nil {
+		t.Fatal(err)
+	}
+	if err := recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(time.Minute),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &pickup}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sink.phrases) != 1 || sink.phrases[0].Action != domain.ActionRecommend {
+		t.Fatalf("phrases: %+v", sink.phrases)
 	}
 }
 

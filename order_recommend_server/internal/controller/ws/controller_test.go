@@ -67,6 +67,8 @@ type testMessage struct {
 	Action    string                `json:"action"`
 	Text      string                `json:"text"`
 	Bid       int                   `json:"bid"`
+	Source    string                `json:"source"`
+	Stats     usecase.Stats         `json:"stats"`
 	TS        string                `json:"ts"`
 	StartedAt string                `json:"startedAt"`
 	AudioURL  string                `json:"audioUrl"`
@@ -177,16 +179,40 @@ func (f *fixture) send(t *testing.T, value any) {
 
 func (f *fixture) read(t *testing.T) testMessage {
 	t.Helper()
-	_ = f.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, raw, err := f.conn.ReadMessage()
-	if err != nil {
-		t.Fatal(err)
+	for {
+		_ = f.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, raw, err := f.conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message testMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		// Счётчики — вспомогательный поток, тестам протокола он не мешает.
+		if message.Type == "session.stats" {
+			continue
+		}
+		return message
 	}
-	var message testMessage
-	if err := json.Unmarshal(raw, &message); err != nil {
-		t.Fatal(err)
+}
+
+func (f *fixture) readStats(t *testing.T) usecase.Stats {
+	t.Helper()
+	for {
+		_ = f.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, raw, err := f.conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message testMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message.Type == "session.stats" {
+			return message.Stats
+		}
 	}
-	return message
 }
 
 func (f *fixture) start(t *testing.T, mode string) testMessage {
@@ -420,6 +446,17 @@ func TestNotification(t *testing.T) {
 	}
 	if phrase.OrderID == nil || *phrase.OrderID != 2 {
 		t.Fatalf("order id: %+v", phrase.OrderID)
+	}
+	if phrase.Source != usecase.SourceNotification {
+		t.Fatalf("source: %q", phrase.Source)
+	}
+
+	stats := f.readStats(t)
+	if stats.OrdersTotal != 2 || stats.OrdersSeen != 1 || stats.Profitable != 1 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	if stats.RecommendedNotification != 1 || stats.RecommendedFeed != 0 {
+		t.Fatalf("source stats: %+v", stats)
 	}
 }
 

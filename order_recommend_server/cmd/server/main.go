@@ -144,7 +144,7 @@ func run() error {
 
 		mux := http.NewServeMux()
 		mux.Handle("/ws", wsController)
-		mux.Handle("/", httpapi.New(replay, simulationsPath).Handler())
+		mux.Handle("/", httpapi.New(replay, simulationsPath, *out).Handler())
 		return serveHTTP(*httpAddr, mux)
 	}
 

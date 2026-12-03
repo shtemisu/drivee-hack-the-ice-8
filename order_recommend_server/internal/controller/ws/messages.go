@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"personal-ai-assistant/internal/domain"
+	"personal-ai-assistant/internal/usecase"
 )
 
 // Форматы времени из контракта фронта.
@@ -74,6 +75,12 @@ type audioCommandMessage struct {
 	AudioBase64 string `json:"audioBase64"`
 	SampleRate  int    `json:"sampleRate"`
 	TS          string `json:"ts"`
+	// FinishedAtMs — реальное время окончания записи (unix ms). Нужно,
+	// чтобы log.csv честно мерил задержку «водитель закончил → помощник ответил».
+	FinishedAtMs int64 `json:"finishedAtMs"`
+	// Auto — микрофон включился сам после рекомендации. В этом режиме
+	// принимаем только ответ по заказу, а не случайно услышанные настройки.
+	Auto bool `json:"auto"`
 }
 
 type settingsUpdateMessage struct {
@@ -98,9 +105,17 @@ type phraseMessage struct {
 	Action    string `json:"action"`
 	Text      string `json:"text"`
 	Bid       int    `json:"bid"`
+	// Source — feed | notification. Заполняется для рекомендаций.
+	Source    string `json:"source,omitempty"`
 	TS        string `json:"ts"`
 	StartedAt string `json:"startedAt"`
 	AudioURL  string `json:"audioUrl,omitempty"`
+}
+
+type statsMessage struct {
+	Type      string        `json:"type"`
+	SessionID string        `json:"sessionId"`
+	Stats     usecase.Stats `json:"stats"`
 }
 
 type transcriptMessage struct {

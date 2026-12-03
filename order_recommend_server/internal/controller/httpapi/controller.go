@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -17,13 +18,19 @@ import (
 type Controller struct {
 	replay         *usecase.Replay
 	simulationsDir string
+	logPath        string
 }
 
 // New создаёт HTTP-контроллер. simulationsDir — каталог с JSON,
 // которые выгружает analysis/scripts/06_export_simulation.py.
-// Пустой каталог отключает /api/shifts.
-func New(replay *usecase.Replay, simulationsDir string) *Controller {
-	return &Controller{replay: replay, simulationsDir: simulationsDir}
+// Пустой каталог отключает /api/shifts. logPath — тот же log.csv,
+// который пишет recorder; пустой путь отключает /api/log.
+func New(replay *usecase.Replay, simulationsDir string, logPath ...string) *Controller {
+	path := ""
+	if len(logPath) > 0 {
+		path = logPath[0]
+	}
+	return &Controller{replay: replay, simulationsDir: simulationsDir, logPath: path}
 }
 
 func (c *Controller) Handler() http.Handler {
@@ -32,6 +39,7 @@ func (c *Controller) Handler() http.Handler {
 	mux.HandleFunc("POST /api/replay", c.replayShift)
 	mux.HandleFunc("GET /api/shifts", c.listShifts)
 	mux.HandleFunc("GET /api/shifts/{shiftID}/simulation", c.shiftSimulation)
+	mux.HandleFunc("GET /api/log", c.logEntries)
 	return mux
 }
 
@@ -116,6 +124,79 @@ func (c *Controller) replayShift(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, replayResponse{Stats: stats})
+}
+
+type logEntry struct {
+	TS      string `json:"ts"`
+	Speaker string `json:"speaker"`
+	OrderID int    `json:"orderId"`
+	Action  string `json:"action"`
+	Bid     int    `json:"bid"`
+	Text    string `json:"text"`
+	RealTS  string `json:"realTs"`
+}
+
+type logResponse struct {
+	Entries []logEntry `json:"entries"`
+}
+
+// logEntries отдаёт хвост log.csv для панели логов на фронте.
+// Файл читается без блокировки recorder: недописанная последняя строка
+// просто пропускается, следующий poll её доберёт.
+func (c *Controller) logEntries(w http.ResponseWriter, r *http.Request) {
+	entries := make([]logEntry, 0)
+	if c.logPath != "" {
+		file, err := os.Open(c.logPath)
+		if err == nil {
+			defer file.Close()
+			reader := csv.NewReader(file)
+			reader.FieldsPerRecord = -1
+			rows, readErr := reader.ReadAll()
+			if readErr != nil && len(rows) == 0 {
+				writeError(w, http.StatusInternalServerError, "read log: "+readErr.Error())
+				return
+			}
+			for _, row := range rows {
+				if len(row) < 7 {
+					continue
+				}
+				// Пропускаем заголовок и недописанные строки.
+				orderID, _ := strconv.Atoi(row[2])
+				bid, _ := strconv.Atoi(row[4])
+				if row[0] == "ts" && row[1] == "speaker" {
+					continue
+				}
+				entries = append(entries, logEntry{
+					TS:      row[0],
+					Speaker: row[1],
+					OrderID: orderID,
+					Action:  row[3],
+					Bid:     bid,
+					Text:    row[5],
+					RealTS:  row[6],
+				})
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			writeError(w, http.StatusInternalServerError, "open log: "+err.Error())
+			return
+		}
+	}
+
+	limit := 500
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if value, err := strconv.Atoi(raw); err == nil && value > 0 {
+			limit = value
+		}
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, logResponse{Entries: entries})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

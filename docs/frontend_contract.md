@@ -26,6 +26,9 @@ GET /api/shifts/{shift_id}/simulation
 
 `GET /api/shifts` — список для экрана выбора смены.
 `GET /api/shifts/{shift_id}/simulation` — всё, что нужно для проигрывания.
+`GET /api/log?limit=500` — хвост `log.csv` для панели логов:
+`{ "entries": [{ "ts", "speaker", "orderId", "action", "bid", "text", "realTs" }] }`.
+Панель только читает лог; запись по-прежнему идёт в `log.csv`.
 
 Почему не CSV напрямую:
 
@@ -239,6 +242,8 @@ interface DriverSettingsView {
   priorityZones: ZoneId[];
   minPassengerRating: number; // 0..5
   dailyEarningsGoal: number;  // 0 = без цели
+  voiceEnabled: boolean;      // false = без TTS, только текст + подсветка
+  disablePersonalSettings: boolean; // true = только глобальная формула
 }
 
 type ServerMessage =
@@ -256,6 +261,7 @@ type ServerMessage =
       action: "recommend" | "bid" | "announce" | "info" | "advice";
       text: string;
       bid: number;       // 0, пока не советуем ставку
+      source?: "feed" | "notification"; // откуда пришёл заказ
       ts: string;        // время события
       startedAt: string; // реальное время начала речи
       audioUrl?: string; // data:audio/wav;base64,... если tts = true
@@ -275,6 +281,21 @@ type ServerMessage =
       quiet: boolean;    // тихий режим
       speaking: boolean; // сейчас говорит
       queue: number;     // сколько фраз в очереди
+    }
+  | {
+      // Счётчики смены для панели логов. Приходят после feed/notification
+      // и при старте, только когда изменились.
+      type: "session.stats";
+      sessionId: string;
+      stats: {
+        ordersTotal: number;   // заказов в смене
+        ordersSeen: number;    // уникальных уже оценено
+        profitable: number;    // выгодных среди оценённых
+        recommended: number;
+        almost: number;
+        recommendedFeed: number;         // «бери» из ленты
+        recommendedNotification: number; // «бери» из уведомлений
+      };
     }
   | {
       // Пришло после команды «только от 300», «не дальше 3 км»,
@@ -326,7 +347,12 @@ type ServerMessage =
 - принимает WAV или сырой PCM16 mono;
 - лучше 16 кГц;
 - `audioBase64` — обычный base64 без `data:`-префикса;
-- максимум 1 МиБ аудио (примерно 30 секунд).
+- максимум 1 МиБ аудио (примерно 30 секунд);
+- `finishedAtMs` (необязательно) — реальное время окончания записи,
+  unix ms. По нему в `log.csv` считается задержка ответа помощника;
+- `auto` (необязательно) — микрофон включился сам после рекомендации.
+  В этом режиме сервис принимает только «бери», «пропусти» и «ставь N»,
+  чтобы случайный шум не менял настройки.
 
 Порядок ответа:
 

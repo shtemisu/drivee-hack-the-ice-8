@@ -21,19 +21,26 @@ type DriverSettings struct {
 	// в данных заказа.
 	MinPassengerRating float64 `json:"minPassengerRating"`
 	DailyEarningsGoal  int     `json:"dailyEarningsGoal"`
+	// VoiceEnabled — озвучивать ли рекомендации. При false фразы всё
+	// равно приходят в интерфейс, но без TTS.
+	VoiceEnabled bool `json:"voiceEnabled"`
+	// DisablePersonalSettings — игнорировать личные фильтры и порог
+	// желаемого заработка. Остаётся только глобальная формула.
+	DisablePersonalSettings bool `json:"disablePersonalSettings"`
 }
 
 // DefaultDriverSettings — значения для нового водителя. Они же
 // показываются в предсменной панели.
 func DefaultDriverSettings() DriverSettings {
 	return DriverSettings{
-		MinPrice:               300,
+		MinPrice:               200,
 		DesiredEarningsPerHour: 600,
 		MaxOrderDistanceM:      5000,
 		MaxPickupM:             1200,
 		IgnoreZones:            []string{},
 		PriorityZones:          []string{},
 		MinPassengerRating:     4.8,
+		VoiceEnabled:           true,
 	}
 }
 

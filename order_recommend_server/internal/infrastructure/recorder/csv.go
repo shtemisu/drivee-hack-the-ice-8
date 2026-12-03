@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	"personal-ai-assistant/internal/domain"
 	"personal-ai-assistant/internal/usecase"
 )
 
@@ -67,12 +68,23 @@ func (c *CSV) Record(ctx context.Context, record usecase.Record) error {
 		speaker = "assistant"
 	}
 
+	action := record.Action
+	// В формате кейса у помощника есть только announce/recommend/info.
+	// «Почти: ставь N» — это тоже рекомендация, поэтому bid пишем как recommend,
+	// а проактивные подсказки (спрос, отдых) — как info.
+	if action == domain.ActionBid {
+		action = domain.ActionRecommend
+	}
+	if action == domain.ActionAdvice {
+		action = domain.ActionInfo
+	}
+
 	writer := csv.NewWriter(file)
 	row := []string{
 		record.TS.Format(dateTime),
 		speaker,
 		strconv.Itoa(record.OrderID),
-		string(record.Action),
+		string(action),
 		strconv.Itoa(record.Bid),
 		record.Text,
 		record.RealTS.Format(dateTimeMilli),

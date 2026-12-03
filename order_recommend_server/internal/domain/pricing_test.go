@@ -10,11 +10,15 @@ type fakePricing struct {
 	pickupS        float64
 	idleS          float64
 	rateThreshold  float64
+	idleAt         *time.Time
 }
 
 func (f fakePricing) PriceRatioThreshold() float64 { return f.ratioThreshold }
 func (f fakePricing) PickupSeconds(int) float64    { return f.pickupS }
-func (f fakePricing) IdleSeconds(string, time.Time) float64 {
+func (f fakePricing) IdleSeconds(_ string, at time.Time) float64 {
+	if f.idleAt != nil {
+		*f.idleAt = at
+	}
 	return f.idleS
 }
 func (f fakePricing) RateThreshold(string, int, int) float64 { return f.rateThreshold }
@@ -65,6 +69,33 @@ func TestEvaluate(t *testing.T) {
 			t.Fatalf("want not profitable, got %+v", got)
 		}
 	})
+}
+
+func TestEvaluateUsesArrivalTimeForIdle(t *testing.T) {
+	at := time.Date(2025, 12, 1, 17, 50, 0, 0, time.Local)
+	order := Order{
+		ID:               1,
+		FromZone:         "1",
+		ToZone:           "1",
+		TripDurationS:    40 * 60,
+		PassengerPrice:   300,
+		RecommendedPrice: 300,
+	}
+	var idleAt time.Time
+	model := fakePricing{
+		ratioThreshold: 1,
+		pickupS:        10 * 60,
+		idleS:          100,
+		rateThreshold:  600,
+		idleAt:         &idleAt,
+	}
+
+	Evaluate(order, 1000, at, model)
+
+	want := at.Add(50 * time.Minute)
+	if !idleAt.Equal(want) {
+		t.Fatalf("idle time: got %v, want %v", idleAt, want)
+	}
 }
 
 func TestDowSlot(t *testing.T) {

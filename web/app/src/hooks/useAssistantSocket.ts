@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { shiftTimestamp } from "../lib/time";
 import type {
   ClientMessage,
   DriverSettingsView,
   PhraseMessage,
   ReadyMessage,
+  RecommendStats,
   ServerMessage,
   ShiftSimulation,
   StateMessage,
@@ -15,32 +17,28 @@ export type ConnectionStatus = "idle" | "connecting" | "open" | "closed";
 
 const RECONNECT_MS = 2000;
 
-function localTimestamp() {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return (
-    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` +
-    `T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
-  );
-}
-
 export function useAssistantSocket(
   shift: ShiftSimulation | undefined,
   mode: "speech" | "decision" = "speech",
+  offsetMs = 0,
 ) {
   const [connection, setConnection] = useState<ConnectionStatus>("idle");
   const [ready, setReady] = useState<ReadyMessage>();
   const [phrase, setPhrase] = useState<PhraseMessage>();
   const [state, setState] = useState<StateMessage>();
+  const [stats, setStats] = useState<RecommendStats>();
   const [settings, setSettings] = useState<DriverSettingsView>();
   const [transcript, setTranscript] = useState<TranscriptMessage>();
   const [error, setError] = useState<string>();
+  const [speaking, setSpeaking] = useState(false);
 
   const socketRef = useRef<WebSocket | null>(null);
   const queueRef = useRef<ClientMessage[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const shiftRef = useRef(shift);
   shiftRef.current = shift;
+  const offsetRef = useRef(offsetMs);
+  offsetRef.current = offsetMs;
 
   const send = useCallback((message: ClientMessage) => {
     const socket = socketRef.current;
@@ -55,7 +53,8 @@ export function useAssistantSocket(
   const driverId = shift?.driverId;
 
   useEffect(() => {
-    if (!shiftId || !driverId) {
+    // driverId=0 допустим: у финального фрагмента может не быть shifts.csv.
+    if (!shiftId) {
       setConnection("idle");
       return;
     }
@@ -86,7 +85,7 @@ export function useAssistantSocket(
           JSON.stringify({
             type: "session.start",
             shiftId,
-            driverId,
+            driverId: driverId ?? 0,
             mode,
           }),
         );
@@ -115,12 +114,21 @@ export function useAssistantSocket(
             setError(undefined);
             audioRef.current?.pause();
             audioRef.current = null;
+            setSpeaking(false);
             if (message.audioUrl) {
               const audio = new Audio(message.audioUrl);
               audioRef.current = audio;
+              setSpeaking(true);
+              audio.onended = () => {
+                if (audioRef.current === audio) {
+                  audioRef.current = null;
+                }
+                setSpeaking(false);
+              };
               void audio.play().catch(() => {
                 // Браузер может запретить автозвук до первого касания.
                 // Текст фразы всё равно уже показан.
+                setSpeaking(false);
               });
             }
             break;
@@ -131,8 +139,16 @@ export function useAssistantSocket(
           case "session.state":
             setState(message);
             break;
+          case "session.stats":
+            setStats(message.stats);
+            break;
           case "session.settings":
             setSettings(message.settings);
+            if (!message.settings.voiceEnabled) {
+              audioRef.current?.pause();
+              audioRef.current = null;
+              setSpeaking(false);
+            }
             break;
           case "error":
             setError(message.message);
@@ -164,12 +180,14 @@ export function useAssistantSocket(
       socketRef.current = null;
       audioRef.current?.pause();
       audioRef.current = null;
+      setSpeaking(false);
     };
   }, [shiftId, driverId, mode]);
 
   const stopAudio = useCallback(() => {
     audioRef.current?.pause();
     audioRef.current = null;
+    setSpeaking(false);
   }, []);
 
   const sendEvent = useCallback(
@@ -185,14 +203,27 @@ export function useAssistantSocket(
 
   const sendCommand = useCallback(
     (text: string) => {
-      send({ type: "driver.command", text, ts: localTimestamp() });
+      send({
+        type: "driver.command",
+        text,
+        ts: shiftTimestamp(shiftRef.current, offsetRef.current),
+      });
     },
     [send],
   );
 
   const sendAudio = useCallback(
-    (audioBase64: string, sampleRate = 16000) => {
-      send({ type: "audio.command", audioBase64, sampleRate, ts: localTimestamp() });
+    (audioBase64: string, sampleRate = 16000, finishedAtMs?: number, auto = false) => {
+      const ts = shiftTimestamp(shiftRef.current, offsetRef.current);
+      send({
+        type: "audio.command",
+        audioBase64,
+        sampleRate,
+        ts,
+        finishedAtMs,
+        auto,
+      });
+      return ts;
     },
     [send],
   );
@@ -209,9 +240,11 @@ export function useAssistantSocket(
     ready,
     phrase,
     state,
+    stats,
     settings,
     transcript,
     error,
+    speaking,
     sendEvent,
     sendCommand,
     sendAudio,

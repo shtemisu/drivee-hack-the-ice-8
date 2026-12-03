@@ -31,7 +31,11 @@ func Evaluate(o Order, pickupM int, at time.Time, model PricingModel) Evaluation
 	priceOK := o.RecommendedPrice > 0 && ratio >= model.PriceRatioThreshold()
 
 	pickupS := model.PickupSeconds(pickupM)
-	idleS := model.IdleSeconds(o.ToZone, at)
+	// Простой после высадки зависит от времени суток. Ехать 40 минут
+	// в 17:50 и искать следующий заказ в 18:30 — это уже другой слот,
+	// поэтому idle считаем на момент прибытия, а не на момент оффера.
+	arrival := ArrivalTime(o, pickupS, at)
+	idleS := model.IdleSeconds(o.ToZone, arrival)
 	denom := pickupS + float64(o.TripDurationS) + idleS
 
 	rate := 0.0
@@ -48,6 +52,11 @@ func Evaluate(o Order, pickupM int, at time.Time, model PricingModel) Evaluation
 		Threshold:  threshold,
 		Profitable: priceOK && rate >= threshold,
 	}
+}
+
+// ArrivalTime — когда водитель примерно освободится после этой поездки.
+func ArrivalTime(o Order, pickupS float64, at time.Time) time.Time {
+	return at.Add(time.Duration((pickupS + float64(o.TripDurationS)) * float64(time.Second)))
 }
 
 // DowSlot переводит время в день недели (1..7) и 15-минутный слот (0..95).

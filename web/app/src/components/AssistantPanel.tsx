@@ -9,6 +9,8 @@ import { AiStarsIcon, MicIcon, RouteIcon, WaveformIcon } from "./Icons";
 type Props = {
   order: Order | undefined;
   phrase: PhraseMessage | undefined;
+  recommendation: PhraseMessage | undefined;
+  recommendationVisible: boolean;
   transcript: TranscriptMessage | undefined;
   action: AssistantAction;
   canAct: boolean;
@@ -34,6 +36,8 @@ function shortAddress(address: string) {
 export function AssistantPanel({
   order,
   phrase,
+  recommendation,
+  recommendationVisible,
   transcript,
   action,
   canAct,
@@ -49,7 +53,15 @@ export function AssistantPanel({
 }: Props) {
   const disabled = !canAct || action !== "idle" || !order;
   const offerLabel =
-    action === "sent" ? "Ставка отправлена" : order ? `Предложить ${order.suggest} ₽` : "Предложить";
+    action === "accepted"
+      ? "Заказ принят"
+      : action === "sent"
+        ? "Ставка отправлена"
+        : order
+          ? recommendation?.action === "bid"
+            ? `Предложить ${order.suggest} ₽`
+            : `Принять за ${order.price} ₽`
+          : "Принять";
   const heard = transcript?.text.trim();
   const voiceError = micError || serverError;
   const voiceText = recording
@@ -63,15 +75,33 @@ export function AssistantPanel({
           : "Подключаю ассистента…";
 
   let content;
-  if (phrase) {
+  if (recommendation) {
+    content = (
+      <div
+        key={`${recommendation.startedAt}-${recommendation.orderId}`}
+        className={`assistant__recommendation${recommendationVisible ? "" : " is-hidden"}`}
+      >
+        <p>
+          <strong>{recommendation.text}</strong>
+        </p>
+        {recommendation.action === "bid" && (
+          <p className="assistant__suggest">Станет выгодным</p>
+        )}
+      </div>
+    );
+  } else if (phrase && phrase.action !== "recommend" && phrase.action !== "bid") {
+    content = (
+      <p>
+        <strong>{phrase.text}</strong>
+      </p>
+    );
+  } else if (action === "accepted" && order) {
     content = (
       <>
         <p>
-          <strong>{phrase.text}</strong>
+          <strong>Заказ принят</strong>
         </p>
-        {phrase.action === "bid" && (
-          <p className="assistant__suggest">Станет выгодным</p>
-        )}
+        <p className="assistant__suggest">Ждём следующий</p>
       </>
     );
   } else if (action === "sent" && order) {

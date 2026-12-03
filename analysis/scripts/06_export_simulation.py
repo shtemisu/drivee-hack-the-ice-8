@@ -99,7 +99,7 @@ def fetch_feed(con: duckdb.DuckDBPyConnection, shift_id: int, data_dir: Path):
     path = str(data_dir / "feed_snapshots.csv").replace("'", "''")
     return con.execute(
         f"""
-SELECT ts, driver_zone, radius_m, order_ids, pickup_m
+SELECT ts, driver_zone, radius_m, order_ids, pickup_m, driver_id
 FROM read_csv_auto('{path}', types={{'driver_zone': 'VARCHAR'}})
 WHERE CAST(shift_id AS BIGINT) = {shift_id}
 ORDER BY ts
@@ -111,7 +111,7 @@ def fetch_notifications(con: duckdb.DuckDBPyConnection, shift_id: int, data_dir:
     path = str(data_dir / "smart_notifications.csv").replace("'", "''")
     return con.execute(
         f"""
-SELECT sent_ts, order_id, price, pickup_m, wave, driver_zone
+SELECT sent_ts, order_id, price, pickup_m, wave, driver_zone, driver_id
 FROM read_csv_auto('{path}', types={{'driver_zone': 'VARCHAR'}})
 WHERE CAST(shift_id AS BIGINT) = {shift_id}
 ORDER BY sent_ts
@@ -169,23 +169,44 @@ JOIN wanted AS w ON CAST(o.order_id AS BIGINT) = w.id
 
 def build(shift_id: int, final_minutes: int, data_dir: Path) -> tuple[dict, dict]:
     con = duckdb.connect()
-    shift = fetch_shift(con, shift_id, data_dir)
-    if shift is None:
-        raise SystemExit(f"shift {shift_id} not found in {data_dir / 'shifts.csv'}")
-
-    _, driver_id, shift_start_raw, shift_end_raw = shift
-    shift_start = parse_ts(shift_start_raw)
-    shift_end = parse_ts(shift_end_raw)
 
     feed_rows = fetch_feed(con, shift_id, data_dir)
     notif_rows = fetch_notifications(con, shift_id, data_dir)
+
+    # На финале выдают только фрагмент (feed/notifications/orders) без
+    # shifts.csv. Тогда границы смены выводим из самих событий.
+    shifts_path = data_dir / "shifts.csv"
+    shift = fetch_shift(con, shift_id, data_dir) if shifts_path.exists() else None
+
+    if shift is not None:
+        _, driver_id, shift_start_raw, shift_end_raw = shift
+        shift_start = parse_ts(shift_start_raw)
+        shift_end = parse_ts(shift_end_raw)
+    else:
+        event_times = [parse_ts(row[0]) for row in feed_rows]
+        event_times += [parse_ts(row[0]) for row in notif_rows]
+        if not event_times:
+            raise SystemExit(
+                f"shift {shift_id} not found: no shifts.csv, feed or notifications in {data_dir}"
+            )
+        # В финальном фрагменте driver_id есть в feed/notifications,
+        # даже если shifts.csv не выдали.
+        driver_id = 0
+        if feed_rows and feed_rows[0][5] is not None:
+            driver_id = int(feed_rows[0][5])
+        elif notif_rows and notif_rows[0][6] is not None:
+            driver_id = int(notif_rows[0][6])
+        shift_start = min(event_times)
+        # Даём последнему событию побыть на экране несколько секунд.
+        shift_end = max(event_times) + timedelta(seconds=10)
+
     calibration = load_calibration(data_dir)
 
     wanted: set[int] = set()
     feed_events: list[dict] = []
 
     for index, row in enumerate(feed_rows):
-        ts_raw, driver_zone, radius_m, order_ids_raw, pickup_raw = row
+        ts_raw, driver_zone, radius_m, order_ids_raw, pickup_raw, _driver_id = row
         ts = parse_ts(ts_raw)
         ids = split_list(order_ids_raw)
         pickups = split_list(pickup_raw)
@@ -233,7 +254,7 @@ def build(shift_id: int, final_minutes: int, data_dir: Path) -> tuple[dict, dict
 
     notification_events: list[dict] = []
     for row in notif_rows:
-        ts_raw, order_id, price, pickup_m, wave, driver_zone = row
+        ts_raw, order_id, price, pickup_m, wave, driver_zone, _driver_id = row
         ts = parse_ts(ts_raw)
         order_id = int(order_id)
         wanted.add(order_id)

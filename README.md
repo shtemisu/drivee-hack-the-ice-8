@@ -213,6 +213,10 @@ datasets/my-case/
   у части заказов подача будет `null`.
 - Дополнительные колонки (`status`, `final_price`, `cancel_ts`, …)
   экспортёр игнорирует: в JSON попадают только безопасные поля.
+- Для финального куска смены `shifts.csv` может отсутствовать: границы
+  смены тогда берутся из первого и последнего события ленты/уведомлений.
+  Достаточно передать `feed_snapshots.csv`, `smart_notifications.csv` и
+  `orders.csv`.
 
 Артефакты правила лежат отдельно: `data/processed/engine/`
 (`rule_config.json`, `zone_rate_thresholds.csv`, `zone_idle_bids.csv`,

@@ -109,6 +109,19 @@ func NewDispatcher(ctx context.Context, deps DispatcherDeps) (*Dispatcher, error
 // eventTS — время события из replay/WebSocket. Если оно нулевое,
 // используется реальное время.
 func (d *Dispatcher) Handle(ctx context.Context, text string, eventTS time.Time) (CommandResult, error) {
+	return d.HandleAt(ctx, text, eventTS, time.Time{}, false)
+}
+
+// HandleAt — как Handle, но spokenAt задаёт реальное время, когда водитель
+// закончил говорить. auto=true — микрофон включился сам после рекомендации:
+// в этом режиме принимаем только ответ по заказу, а не случайно
+// услышанные настройки.
+func (d *Dispatcher) HandleAt(
+	ctx context.Context,
+	text string,
+	eventTS, spokenAt time.Time,
+	auto bool,
+) (CommandResult, error) {
 	d.handleMu.Lock()
 	defer d.handleMu.Unlock()
 
@@ -116,6 +129,11 @@ func (d *Dispatcher) Handle(ctx context.Context, text string, eventTS time.Time)
 		eventTS = d.clock.Now()
 	}
 	parsed := intent.Parse(text)
+	if auto && parsed.Type != intent.Accept && parsed.Type != intent.Skip && parsed.Type != intent.Bid {
+		// Автомикрофон включился сам после рекомендации. Настройки и
+		// постороннюю речь он не выполняет — для них есть push-to-talk.
+		return CommandResult{}, nil
+	}
 
 	result, applyErr := d.apply(ctx, parsed)
 	if result.Speech == "" && result.Text != "" {
@@ -123,13 +141,17 @@ func (d *Dispatcher) Handle(ctx context.Context, text string, eventTS time.Time)
 	}
 
 	realTS := d.clock.Now()
+	driverRealTS := realTS
+	if !spokenAt.IsZero() {
+		driverRealTS = spokenAt
+	}
 	if err := d.record(ctx, Record{
 		TS:      eventTS,
 		Speaker: "driver",
 		OrderID: result.OrderID,
 		Action:  domain.ActionCommand,
 		Text:    text,
-		RealTS:  realTS,
+		RealTS:  driverRealTS,
 		Bid:     result.Bid,
 	}); err != nil {
 		return result, err
@@ -140,6 +162,7 @@ func (d *Dispatcher) Handle(ctx context.Context, text string, eventTS time.Time)
 		OrderID: result.OrderID,
 		Action:  domain.ActionInfo,
 		Text:    result.Text,
+		Bid:     result.Bid,
 		RealTS:  realTS,
 	}); err != nil {
 		return result, err
@@ -203,6 +226,20 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		if amount <= 0 {
 			result.OrderID = order.ID
 			result.Text = "Скажи сумму"
+			return result, nil
+		}
+		// Защита от шума/галлюцинации STT: «ставь 2» на заказ за 300 ₽ —
+		// это не ставка, а случайно распознанный звук.
+		if amount < 50 || (order.PassengerPrice > 0 && amount*2 < order.PassengerPrice) {
+			result.OrderID = order.ID
+			result.Text = "Слишком низкая ставка"
+			result.Speech = "Слишком низкая ставка."
+			return result, nil
+		}
+		if amount > 1_000_000 {
+			result.OrderID = order.ID
+			result.Text = "Слишком большая ставка"
+			result.Speech = "Слишком большая ставка."
 			return result, nil
 		}
 
