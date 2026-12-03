@@ -84,6 +84,12 @@ export function AssistantPanel({
         <p>
           <strong>{recommendation.text}</strong>
         </p>
+        {order && (
+          <p className="assistant__order">
+            Подача {order.distance} · маршрут {order.tripDistance} · {order.from} →{" "}
+            {order.to}
+          </p>
+        )}
         {recommendation.action === "bid" && (
           <p className="assistant__suggest">Станет выгодным</p>
         )}

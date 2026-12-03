@@ -78,7 +78,7 @@ func TestRecommendDeduplicatesAndRecommends(t *testing.T) {
 	if sink.phrases[0].Action != domain.ActionRecommend || sink.phrases[0].Bid != 300 {
 		t.Fatalf("phrase: %+v, want recommend with bid 300", sink.phrases[0])
 	}
-	if sink.phrases[0].Speech != "Бери 300 рублей. Выгодно" {
+	if sink.phrases[0].Speech != "300 рублей. Маршрут 2 километра." {
 		t.Fatalf("speech: %q", sink.phrases[0].Speech)
 	}
 	stats := recommend.Stats(shift.ID)
@@ -342,6 +342,7 @@ func testShift() domain.Shift {
 				ID:               1,
 				FromZone:         "1",
 				ToZone:           "2",
+				TripDistanceM:    2000,
 				TripDurationS:    100,
 				PassengerPrice:   300,
 				RecommendedPrice: 300,

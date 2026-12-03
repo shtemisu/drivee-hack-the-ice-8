@@ -21,7 +21,11 @@ func NewTTSSpeaker(client *Client) *TTSSpeaker {
 }
 
 func (s *TTSSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart func(time.Time)) error {
-	speech, err := s.client.Synthesize(ctx, phrase.Text)
+	text := phrase.Speech
+	if text == "" {
+		text = phrase.Text
+	}
+	speech, err := s.client.Synthesize(ctx, text)
 	if err != nil {
 		return err
 	}

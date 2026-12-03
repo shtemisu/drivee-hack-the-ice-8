@@ -138,6 +138,11 @@ export function useAssistantSocket(
             break;
           case "session.state":
             setState(message);
+            if (message.quiet) {
+              audioRef.current?.pause();
+              audioRef.current = null;
+              setSpeaking(false);
+            }
             break;
           case "session.stats":
             setStats(message.stats);

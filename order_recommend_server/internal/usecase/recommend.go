@@ -257,7 +257,7 @@ func (r *Recommend) handle(
 	phrase := domain.Phrase{
 		OrderID:        orderID,
 		Text:           makePhrase(order, pickupM),
-		Speech:         fmt.Sprintf("Бери %d %s. Выгодно", order.PassengerPrice, rublesWord(order.PassengerPrice)),
+		Speech:         recommendationSpeech(order, pickupM),
 		Action:         domain.ActionRecommend,
 		Bid:            order.PassengerPrice,
 		Source:         source,
@@ -413,10 +413,42 @@ func (r *Recommend) Stats(shiftID int) Stats {
 }
 
 func makePhrase(order domain.Order, pickupM int) string {
+	tripKm := float64(order.TripDistanceM) / 1000
 	if pickupM > 0 {
-		return fmt.Sprintf("Бери: %.1f км, %d ₽", float64(pickupM)/1000, order.PassengerPrice)
+		return fmt.Sprintf(
+			"Бери: %d ₽, подача %.1f км, маршрут %.1f км",
+			order.PassengerPrice, float64(pickupM)/1000, tripKm,
+		)
 	}
-	return fmt.Sprintf("Бери: %d ₽", order.PassengerPrice)
+	return fmt.Sprintf("Бери: %d ₽, маршрут %.1f км", order.PassengerPrice, tripKm)
+}
+
+// recommendationSpeech — короткая фраза: цена, подача и длина маршрута.
+// Без «Выгодно» и лишних слов: TTS говорит быстрее, водитель раньше
+// освобождает микрофон.
+func recommendationSpeech(order domain.Order, _ int) string {
+	// В озвучке — только цена и длина маршрута: короче и быстрее.
+	// Подача остаётся в тексте карточки/панели.
+	if order.TripDistanceM <= 0 {
+		// Нет длины маршрута в данных — не произносим «0 метров».
+		return fmt.Sprintf("%d рублей.", order.PassengerPrice)
+	}
+	return fmt.Sprintf(
+		"%d рублей. Маршрут %s.",
+		order.PassengerPrice,
+		shortDistanceSpeech(order.TripDistanceM),
+	)
+}
+
+func shortDistanceSpeech(meters int) string {
+	if meters < 1000 {
+		return fmt.Sprintf("%d %s", meters, metersWord(meters))
+	}
+	km := int(math.Round(float64(meters) / 1000))
+	if km < 1 {
+		km = 1
+	}
+	return fmt.Sprintf("%d %s", km, kilometersWord(km))
 }
 
 func rublesWord(n int) string {

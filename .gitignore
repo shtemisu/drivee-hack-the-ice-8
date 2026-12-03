@@ -37,10 +37,11 @@ go.work.sum
 # .md
 
 PLAN.md
+semifinal.md
 
 # .dirs
 .claude
-data
+/data
 # Python
 __pycache__/
 *.pyc

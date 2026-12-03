@@ -35,12 +35,14 @@ func DefaultDriverSettings() DriverSettings {
 	return DriverSettings{
 		MinPrice:               200,
 		DesiredEarningsPerHour: 600,
-		MaxOrderDistanceM:      5000,
-		MaxPickupM:             1200,
-		IgnoreZones:            []string{},
-		PriorityZones:          []string{},
-		MinPassengerRating:     4.8,
-		VoiceEnabled:           true,
+		// По умолчанию не режем по длине поездки и подаче: решение
+		// принимает reservation-формула. Водитель может сузить голосом.
+		MaxOrderDistanceM:  0,
+		MaxPickupM:         0,
+		IgnoreZones:        []string{},
+		PriorityZones:      []string{},
+		MinPassengerRating: 4.8,
+		VoiceEnabled:       true,
 	}
 }
 

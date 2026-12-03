@@ -25,8 +25,8 @@ import type {
 const DEFAULT_SETTINGS: DriverSettingsView = {
   minPrice: 200,
   desiredEarningsPerHour: 600,
-  maxOrderDistanceM: 5000,
-  maxPickupM: 1200,
+  maxOrderDistanceM: 0,
+  maxPickupM: 0,
   ignoreZones: [],
   priorityZones: [],
   minPassengerRating: 4.8,
@@ -72,6 +72,10 @@ export default function App() {
   const [mode] = useState(defaultMode);
   const [setupStep, setSetupStep] = useState<"greeting" | "goal" | null>("greeting");
   const [playbackStarted, setPlaybackStarted] = useState(false);
+  const [alwaysListen, setAlwaysListen] = useState(() => {
+    const stored = window.localStorage.getItem("drivee.alwaysListen");
+    return stored === null ? true : stored === "1";
+  });
   const [showSettings, setShowSettings] = useState(false);
   const [goalDraft, setGoalDraft] = useState(10000);
   const [recommendation, setRecommendation] = useState<PhraseMessage>();
@@ -114,11 +118,14 @@ export default function App() {
     (audioBase64, sampleRate, finishedAtMs, durationMs, auto) => {
       const target = listenOrderRef.current ?? undefined;
       listenOrderRef.current = null;
+      // auto=true ограничивает команды ответом по заказу. При постоянном
+      // прослушивании цели нет — разрешаем и настройки, и вопросы.
+      const autoOrderCommand = auto && target !== undefined;
       const ts = assistant.sendAudio(
         audioBase64,
         sampleRate,
         finishedAtMs,
-        auto,
+        autoOrderCommand,
         target,
       );
       pendingDriverRef.current = { ts, durationMs };
@@ -133,6 +140,10 @@ export default function App() {
   useEffect(() => {
     setupDoneRef.current = setupStep === null;
   }, [setupStep]);
+
+  useEffect(() => {
+    window.localStorage.setItem("drivee.alwaysListen", alwaysListen ? "1" : "0");
+  }, [alwaysListen]);
 
   useEffect(() => {
     const goal = assistant.settings?.dailyEarningsGoal;
@@ -331,6 +342,51 @@ export default function App() {
     }
   }, [action, microphone.cancel]);
 
+  // Постоянное прослушивание: микрофон перезапускается сам, пока
+  // ассистент молчит. Нужно для команд, не привязанных к заказу.
+  useEffect(() => {
+    if (!alwaysListen || setupStep !== null || !playbackStarted || showSettings) {
+      return;
+    }
+    if (
+      assistant.connection !== "open" ||
+      assistant.speaking ||
+      microphone.status !== "idle"
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (
+        alwaysListen &&
+        assistant.connection === "open" &&
+        !assistant.speaking &&
+        microphone.status === "idle"
+      ) {
+        listenOrderRef.current = null;
+        void microphone.start(true);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    alwaysListen,
+    assistant.connection,
+    assistant.speaking,
+    microphone.start,
+    microphone.status,
+    playbackStarted,
+    setupStep,
+    showSettings,
+  ]);
+
+  // В обычном режиме не даём микрофону слушать самого ассистента.
+  // В режиме «слушать постоянно» оставляем микрофон включённым, чтобы
+  // можно было перебить фразой «тише»; echoCancellation включён.
+  useEffect(() => {
+    if (!alwaysListen && assistant.speaking && microphone.status === "recording") {
+      microphone.cancel();
+    }
+  }, [alwaysListen, assistant.speaking, microphone.cancel, microphone.status]);
+
   const recommendationOffer = useMemo(() => {
     if (!recommendation?.orderId) {
       return undefined;
@@ -418,6 +474,19 @@ export default function App() {
     if (bestOrderId !== null) {
       setSelectedId(String(bestOrderId));
     }
+  }, [bestOrderId]);
+
+  // Если рекомендованный заказ всё ещё в ленте — прокручиваем к нему.
+  // Саму ленту не переставляем: порядок должен совпадать с записью.
+  useEffect(() => {
+    if (bestOrderId === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const node = document.querySelector(`[data-order-id="${bestOrderId}"]`);
+      node?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 80);
+    return () => window.clearTimeout(timer);
   }, [bestOrderId]);
 
   useEffect(() => {
@@ -653,6 +722,8 @@ export default function App() {
           transcript={assistant.transcript}
           onMicStart={handleMicStart}
           onMicStop={handleMicStop}
+          alwaysListen={alwaysListen}
+          onAlwaysListenChange={setAlwaysListen}
         />
       )}
       </main>

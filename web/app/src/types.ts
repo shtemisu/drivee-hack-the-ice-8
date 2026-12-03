@@ -224,5 +224,7 @@ export interface Order {
   bidSuggested: boolean;
   // Км до подачи. null — подача неизвестна, показываем «—».
   distance: string;
+  // Длина маршрута поездки.
+  tripDistance: string;
   best?: boolean;
 }

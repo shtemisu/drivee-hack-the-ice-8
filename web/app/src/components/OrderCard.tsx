@@ -28,6 +28,7 @@ export function OrderCard({ order, selected, onSelect }: Props) {
   return (
     <article
       className={className}
+      data-order-id={order.id}
       role="button"
       tabIndex={0}
       onClick={onSelect}
