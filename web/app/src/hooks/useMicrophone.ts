@@ -4,7 +4,10 @@ import { encodeWav, mergeChunks, toBase64 } from "../lib/audio";
 export type MicStatus = "idle" | "recording" | "denied" | "unsupported";
 
 const MAX_RECORD_MS = 8000;
-const MIN_RECORD_S = 0.25;
+// Короткий шумовой всплеск не должен уходить в STT.
+const MIN_RECORD_S = 0.35;
+// Порог энергии чуть выше, чем был: отсекает дальний фон и телевизор.
+const VOICE_RMS = 0.03;
 
 export function useMicrophone(
   onAudio: (
@@ -197,7 +200,7 @@ export function useMicrophone(
         const rms = Math.sqrt(sum / input.length);
         const now = performance.now();
 
-        if (rms > 0.02) {
+        if (rms > VOICE_RMS) {
           speechRef.current = true;
           lastVoiceRef.current = now;
         } else if (speechRef.current && now - lastVoiceRef.current > 900) {

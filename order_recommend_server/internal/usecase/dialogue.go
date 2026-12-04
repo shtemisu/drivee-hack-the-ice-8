@@ -132,14 +132,10 @@ func (d *Dispatcher) HandleAt(
 		eventTS = d.clock.Now()
 	}
 	parsed := intent.Parse(text)
-	if auto &&
-		parsed.Type != intent.Accept && parsed.Type != intent.Yes &&
-		parsed.Type != intent.Skip && parsed.Type != intent.No &&
-		parsed.Type != intent.Bid {
-		// Автомикрофон включился сам после рекомендации. Настройки и
-		// постороннюю речь он не выполняет — для них есть push-to-talk.
-		return CommandResult{}, nil
-	}
+	// auto больше не ограничивает набор команд: в демо управление только
+	// голосом, поэтому во время активной рекомендации можно назвать и
+	// настройку, и повторить команду после «Не понял».
+	_ = auto
 
 	result, applyErr := d.apply(ctx, parsed, dataTS)
 	if result.Speech == "" && result.Text != "" {
@@ -274,10 +270,18 @@ func (d *Dispatcher) apply(
 		}
 		// Защита от шума/галлюцинации STT: «ставь 2» на заказ за 300 ₽ —
 		// это не ставка, а случайно распознанный звук.
-		if amount < 50 || (order.PassengerPrice > 0 && amount*2 < order.PassengerPrice) {
+		if amount < 50 {
 			result.OrderID = order.ID
 			result.Text = "Слишком низкая ставка"
 			result.Speech = "Слишком низкая ставка."
+			return result, nil
+		}
+		// В данных кейса водители не ставят ниже цены пассажира:
+		// оптимальная ставка — ровно цена пассажира. Ниже не принимаем.
+		if order.PassengerPrice > 0 && amount < order.PassengerPrice {
+			result.OrderID = order.ID
+			result.Text = "Ставка ниже цены пассажира"
+			result.Speech = "Ставка ниже цены пассажира."
 			return result, nil
 		}
 		// Больше 2× цены пассажира — почти наверняка шум/ошибка STT.

@@ -28,6 +28,9 @@ const (
 	// это примерно 30 секунд PCM16 16 кГц mono.
 	maxAudioBytes = 1 << 20
 	voiceTimeout  = 10 * time.Second
+	// Ниже этой средней уверенности Vosk считаем, что это шум, а не
+	// команда. Фоновая речь даёт ~0.6, чистая команда — 0.9+.
+	minVoiceConfidence = 0.70
 )
 
 type session struct {
@@ -360,6 +363,14 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 		return fmt.Errorf("voice stt: %w", err)
 	}
 	text := strings.TrimSpace(transcript.Text)
+	lowConfidence := transcript.Confidence > 0 &&
+		transcript.Confidence < minVoiceConfidence
+
+	// Шум в постоянном прослушивании не показываем даже текстом:
+	// микрофон остаётся включённым, но интерфейс не мигает.
+	if lowConfidence && message.AutoListen {
+		return nil
+	}
 
 	if err := s.send(transcriptMessage{
 		Type:      "session.transcript",
@@ -373,13 +384,37 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 		return err
 	}
 
+	parsed := intent.Parse(text)
+
+	// Низкая уверенность в PTT: честно просим повторить.
+	if lowConfidence {
+		return s.reply(usecase.CommandResult{
+			Text:   "Не расслышал",
+			Speech: "Не слышу.",
+			Speak:  true,
+		}, eventTS)
+	}
+
 	// Постоянное прослушивание слышит и самого помощника. Пропускаем
 	// такие команды, кроме «тише»/«громче», чтобы можно было перебить.
 	// Push-to-talk не ограничиваем: водитель нажал кнопку осознанно.
 	if message.AutoListen && s.now().UnixNano() < s.speakingUntil.Load() {
-		switch intent.Parse(text).Type {
+		switch parsed.Type {
 		case intent.Quiet, intent.Speak:
 		default:
+			return nil
+		}
+	}
+
+	// В постоянном прослушивании не отвечаем на шум: непонятную фразу
+	// молча ждём повтора, микрофон при этом остаётся включённым.
+	// Голое «да»/«нет» здесь тоже не принимаем — в фоне они звучат
+	// слишком часто. В автомикрофоне после рекомендации и в PTT — работают.
+	if message.AutoListen {
+		if parsed.Type == intent.Unknown {
+			return nil
+		}
+		if !message.Auto && (parsed.Type == intent.Yes || parsed.Type == intent.No) {
 			return nil
 		}
 	}

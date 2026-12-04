@@ -26,6 +26,9 @@ class Transcript:
     text: str
     engine: str
     latency_ms: int
+    # Средняя уверенность Vosk по словам. 0 — движок её не даёт.
+    # Нужна, чтобы не реагировать на фоновую речь и шум.
+    confidence: float = 0.0
 
 
 class MockSTT:
@@ -40,6 +43,7 @@ class MockSTT:
             text=self.text,
             engine=self.engine,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            confidence=1.0,
         )
 
 
@@ -126,14 +130,23 @@ class VoskSTT:
                 recognizer = KaldiRecognizer(self._model, TARGET_RATE, self._grammar)
             else:
                 recognizer = KaldiRecognizer(self._model, TARGET_RATE)
+            recognizer.SetWords(True)
             recognizer.AcceptWaveform(pcm)
             raw = recognizer.FinalResult()
 
-        text = json.loads(raw).get("text", "").strip()
+        payload = json.loads(raw)
+        text = payload.get("text", "").strip()
+        words = payload.get("result") or []
+        confidence = (
+            sum(float(word.get("conf", 0.0)) for word in words) / len(words)
+            if words
+            else 0.0
+        )
         return Transcript(
             text=text,
             engine=self.engine,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            confidence=confidence,
         )
 
 

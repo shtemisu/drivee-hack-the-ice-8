@@ -196,7 +196,7 @@ func TestDispatcherPicksNumberFromNoisyTranscript(t *testing.T) {
 		{"ставь четыре четыреста триста", 400},
 		{"три три тысячи триста", 300},
 		{"четыреста пятьдесят", 450},
-		{"двести пятьдесят", 250},
+		{"триста пятьдесят", 350},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
@@ -209,6 +209,21 @@ func TestDispatcherPicksNumberFromNoisyTranscript(t *testing.T) {
 				t.Fatalf("bid: got %d, want %d (%+v)", result.Bid, tt.want, result)
 			}
 		})
+	}
+}
+
+func TestDispatcherRejectsBidBelowPassengerPrice(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	result := f.handle(t, "ставь двести пятьдесят")
+
+	if result.Bid != 0 {
+		t.Fatalf("bid must be rejected: %+v", result)
+	}
+	if result.Text != "Ставка ниже цены пассажира" {
+		t.Fatalf("text: %q", result.Text)
 	}
 }
 
@@ -225,20 +240,34 @@ func TestDispatcherIgnoresBareNumberWithoutOrder(t *testing.T) {
 	}
 }
 
-func TestDispatcherAutoIgnoresNonOrderCommands(t *testing.T) {
+func TestDispatcherAutoAppliesVoiceCommands(t *testing.T) {
 	f := newDispatcherFixture(t, domain.DriverSettings{})
 	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
 	f.feed(t, 1, 500, at)
 
-	result, err := f.dispatcher.HandleAt(context.Background(), "только от 300 рублей", at, time.Time{}, true)
+	// Управление только голосом: автомикрофон выполняет и настройки.
+	result, err := f.dispatcher.HandleAt(
+		context.Background(), "только от 300 рублей", at, time.Time{}, true,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Text != "" {
-		t.Fatalf("auto command must be silent, got %q", result.Text)
+	if result.Text != "Минимум 300 ₽" {
+		t.Fatalf("auto settings: %+v", result)
 	}
-	if f.store.settings.MinPrice == 300 {
-		t.Fatal("auto microphone must not change settings")
+	if got := f.store.last().MinPrice; got != 300 {
+		t.Fatalf("stored min price: %d", got)
+	}
+
+	// Непонятную фразу не глотаем: отвечаем, чтобы водитель повторил.
+	unknown, err := f.dispatcher.HandleAt(
+		context.Background(), "блабла", at, time.Time{}, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.Text != "Не понял" {
+		t.Fatalf("unknown: %+v", unknown)
 	}
 }
 

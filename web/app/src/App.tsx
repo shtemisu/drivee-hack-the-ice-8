@@ -187,12 +187,17 @@ export default function App() {
       } else if (
         phrase.text.startsWith("Слишком") ||
         phrase.text.startsWith("Скажи сумму") ||
+        phrase.text.startsWith("Ставка ниже") ||
         phrase.text.startsWith("Нет активного заказа") ||
         phrase.text.startsWith("Заказ уже ушёл")
       ) {
         // Команда не применилась — не оставляем кнопку в состоянии
         // «Ставка отправлена»/«Заказ принят».
         setAction("idle");
+        // Заказ ушёл — слушать по нему больше нечего, карточку скрываем.
+        if (phrase.text.startsWith("Заказ уже ушёл")) {
+          setBestOrderId(null);
+        }
       }
     }
 
@@ -344,10 +349,50 @@ export default function App() {
     }
   }, [action, microphone.cancel]);
 
+  // Пока рекомендация активна и водитель ещё не ответил, микрофон
+  // слушает непрерывно: после «Не понял», тишины или любой попытки
+  // он включается снова. Это режим «управление только голосом»,
+  // он не зависит от переключателя постоянного прослушивания.
+  useEffect(() => {
+    if (!recommendation || !recommendationVisible) {
+      return;
+    }
+    if (action !== "idle" || setupStep !== null || !playbackStarted || showSettings) {
+      return;
+    }
+    if (assistant.connection !== "open" || assistant.speaking) {
+      return;
+    }
+    if (!micAvailable || microphone.status !== "idle") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      listenOrderRef.current = recommendation.orderId ?? null;
+      void microphone.start(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    action,
+    assistant.connection,
+    assistant.speaking,
+    micAvailable,
+    microphone.start,
+    microphone.status,
+    playbackStarted,
+    recommendation,
+    recommendationVisible,
+    setupStep,
+    showSettings,
+  ]);
+
   // Постоянное прослушивание: микрофон перезапускается сам, пока
   // ассистент молчит. Нужно для команд, не привязанных к заказу.
+  // Во время активной рекомендации им управляет эффект выше.
   useEffect(() => {
     if (!alwaysListen || setupStep !== null || !playbackStarted || showSettings) {
+      return;
+    }
+    if (recommendation && recommendationVisible) {
       return;
     }
     if (
@@ -376,6 +421,8 @@ export default function App() {
     microphone.start,
     microphone.status,
     playbackStarted,
+    recommendation,
+    recommendationVisible,
     setupStep,
     showSettings,
   ]);
