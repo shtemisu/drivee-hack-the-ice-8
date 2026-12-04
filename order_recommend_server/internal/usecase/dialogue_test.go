@@ -172,20 +172,157 @@ func TestDispatcherRejectsNoiseBid(t *testing.T) {
 	}
 }
 
-func TestDispatcherAutoIgnoresNonOrderCommands(t *testing.T) {
+func TestDispatcherRejectsBidAboveDoublePrice(t *testing.T) {
 	f := newDispatcherFixture(t, domain.DriverSettings{})
 	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
 	f.feed(t, 1, 500, at)
 
-	result, err := f.dispatcher.HandleAt(context.Background(), "только от 300 рублей", at, time.Time{}, true)
+	result := f.handle(t, "ставь 6300")
+
+	if result.Bid != 0 {
+		t.Fatalf("bid: got %d, want 0", result.Bid)
+	}
+	if result.Text != "Слишком большая ставка" {
+		t.Fatalf("text: %q", result.Text)
+	}
+}
+
+func TestDispatcherPicksNumberFromNoisyTranscript(t *testing.T) {
+	tests := []struct {
+		text string
+		want int
+	}{
+		{"четыре четыреста триста", 400},
+		{"ставь четыре четыреста триста", 400},
+		{"три три тысячи триста", 300},
+		{"четыреста пятьдесят", 450},
+		{"триста пятьдесят", 350},
+	}
+	for _, tt := range tests {
+		t.Run(tt.text, func(t *testing.T) {
+			f := newDispatcherFixture(t, domain.DriverSettings{})
+			at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+			f.feed(t, 1, 500, at)
+
+			result := f.handle(t, tt.text)
+			if result.Bid != tt.want {
+				t.Fatalf("bid: got %d, want %d (%+v)", result.Bid, tt.want, result)
+			}
+		})
+	}
+}
+
+func TestDispatcherRejectsBidBelowPassengerPrice(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	result := f.handle(t, "ставь двести пятьдесят")
+
+	if result.Bid != 0 {
+		t.Fatalf("bid must be rejected: %+v", result)
+	}
+	if result.Text != "Ставка ниже цены пассажира" {
+		t.Fatalf("text: %q", result.Text)
+	}
+}
+
+func TestDispatcherIgnoresBareNumberWithoutOrder(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+
+	result := f.handle(t, "четыреста")
+
+	if result.Text != "" || result.Bid != 0 {
+		t.Fatalf("result: %+v", result)
+	}
+	if records := f.recorder.snapshot(); len(records) != 0 {
+		t.Fatalf("records: %+v", records)
+	}
+}
+
+func TestDispatcherAutoAppliesVoiceCommands(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	f.feed(t, 1, 500, at)
+
+	// Управление только голосом: автомикрофон выполняет и настройки.
+	result, err := f.dispatcher.HandleAt(
+		context.Background(), "только от 300 рублей", at, time.Time{}, true,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Text != "" {
-		t.Fatalf("auto command must be silent, got %q", result.Text)
+	if result.Text != "Минимум 300 ₽" {
+		t.Fatalf("auto settings: %+v", result)
 	}
-	if f.store.settings.MinPrice == 300 {
-		t.Fatal("auto microphone must not change settings")
+	if got := f.store.last().MinPrice; got != 300 {
+		t.Fatalf("stored min price: %d", got)
+	}
+
+	// Непонятную фразу не глотаем: отвечаем, чтобы водитель повторил.
+	unknown, err := f.dispatcher.HandleAt(
+		context.Background(), "блабла", at, time.Time{}, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.Text != "Не понял" {
+		t.Fatalf("unknown: %+v", unknown)
+	}
+}
+
+func TestDispatcherRejectsCommandForGoneOrder(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	pickupM := 500
+
+	// Заказ был доступен только две секунды.
+	err := f.recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        f.shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(2 * time.Second),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &pickupM}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Водитель отвечает через три секунды — заказ уже ушёл.
+	result, err := f.dispatcher.HandleAt(
+		context.Background(), "бери", at.Add(3*time.Second), time.Time{}, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "Заказ уже ушёл" || result.OrderID != 1 {
+		t.Fatalf("result: %+v", result)
+	}
+	if result.Bid != 0 {
+		t.Fatalf("expired order must not take a bid: %+v", result)
+	}
+}
+
+func TestDispatcherAutoAcceptsYesAndNo(t *testing.T) {
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+
+	yesFixture := newDispatcherFixture(t, domain.DriverSettings{})
+	yesFixture.feed(t, 1, 500, at)
+	yes, err := yesFixture.dispatcher.HandleAt(context.Background(), "да", at, time.Time{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if yes.Text != "Принял: 300 ₽" {
+		t.Fatalf("yes: %+v", yes)
+	}
+
+	noFixture := newDispatcherFixture(t, domain.DriverSettings{})
+	noFixture.feed(t, 1, 500, at)
+	no, err := noFixture.dispatcher.HandleAt(context.Background(), "нет", at, time.Time{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if no.Text != "Пропустил" {
+		t.Fatalf("no: %+v", no)
 	}
 }
 
@@ -233,11 +370,8 @@ func TestDispatcherBidWithoutOrder(t *testing.T) {
 
 	result := f.handle(t, "ставь 450")
 
-	if result.Text != "Нет активного заказа" {
-		t.Fatalf("text: %q", result.Text)
-	}
-	if result.Bid != 0 {
-		t.Fatalf("bid: got %d", result.Bid)
+	if result.Text != "" || result.Bid != 0 {
+		t.Fatalf("result: %+v", result)
 	}
 }
 

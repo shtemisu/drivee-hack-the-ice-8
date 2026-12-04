@@ -4,7 +4,10 @@ import { encodeWav, mergeChunks, toBase64 } from "../lib/audio";
 export type MicStatus = "idle" | "recording" | "denied" | "unsupported";
 
 const MAX_RECORD_MS = 8000;
-const MIN_RECORD_S = 0.25;
+// Короткий шумовой всплеск не должен уходить в STT.
+const MIN_RECORD_S = 0.35;
+// Порог энергии чуть выше, чем был: отсекает дальний фон и телевизор.
+const VOICE_RMS = 0.03;
 
 export function useMicrophone(
   onAudio: (
@@ -69,10 +72,17 @@ export function useMicrophone(
       return;
     }
 
-    const finishedAtMs = Date.now();
     const hadProcessor = processorRef.current !== null;
     const wasAuto = autoStopRef.current;
     const hadSpeech = speechRef.current;
+    const lastVoice = lastVoiceRef.current;
+    // При авто-остановке запись обрывается через 900 мс тишины. В лог
+    // пишем момент последней речи, а не момент остановки: иначе скорость
+    // ответа в логе выглядит лучше, чем водитель слышит вживую.
+    let finishedAtMs = Date.now();
+    if (wasAuto && hadSpeech && lastVoice > 0) {
+      finishedAtMs -= Math.round(performance.now() - lastVoice);
+    }
     const chunks = chunksRef.current;
     const sampleRate = sampleRateRef.current;
     chunksRef.current = [];
@@ -190,7 +200,7 @@ export function useMicrophone(
         const rms = Math.sqrt(sum / input.length);
         const now = performance.now();
 
-        if (rms > 0.02) {
+        if (rms > VOICE_RMS) {
           speechRef.current = true;
           lastVoiceRef.current = now;
         } else if (speechRef.current && now - lastVoiceRef.current > 900) {

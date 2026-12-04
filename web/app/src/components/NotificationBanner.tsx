@@ -33,7 +33,10 @@ export function NotificationBanner({
       <div className="notif__body">
         <div>
           <p className="notif__price">{notification.price} ₽</p>
-          <p className="notif__meta">Подача {pickupKm} км</p>
+          <p className="notif__meta">
+            Подача {pickupKm} км
+            {order ? ` · маршрут ${order.tripDistance}` : ""}
+          </p>
           {order && (
             <p className="notif__route">
               {order.from} → {order.to}

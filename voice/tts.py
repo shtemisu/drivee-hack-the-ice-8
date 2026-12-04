@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import html
 import math
 import os
 import re
@@ -120,6 +121,8 @@ class SileroTTS:
         self._torch = torch
         self._speaker = os.getenv("SILERO_SPEAKER", "baya")
         self._sample_rate = int(os.getenv("SILERO_SAMPLE_RATE", "48000"))
+        # fast/x-fast ускоряют речь без смены тона.
+        self._rate = os.getenv("SILERO_RATE", "fast").strip()
         model_id = os.getenv("SILERO_MODEL", "v4_ru")
 
         # Первый запуск скачивает код репозитория и модель в TORCH_HOME.
@@ -141,11 +144,29 @@ class SileroTTS:
         started = time.perf_counter()
         normalized = normalize_numbers(text)
         with self._lock:
-            tensor = self._model.apply_tts(
-                text=normalized,
-                speaker=self._speaker,
-                sample_rate=self._sample_rate,
-            )
+            if self._rate in ("fast", "x-fast", "slow", "x-slow"):
+                ssml = (
+                    f'<speak><prosody rate="{self._rate}">'
+                    f"{html.escape(normalized)}</prosody></speak>"
+                )
+                try:
+                    tensor = self._model.apply_tts(
+                        ssml_text=ssml,
+                        speaker=self._speaker,
+                        sample_rate=self._sample_rate,
+                    )
+                except Exception:  # noqa: BLE001
+                    tensor = self._model.apply_tts(
+                        text=normalized,
+                        speaker=self._speaker,
+                        sample_rate=self._sample_rate,
+                    )
+            else:
+                tensor = self._model.apply_tts(
+                    text=normalized,
+                    speaker=self._speaker,
+                    sample_rate=self._sample_rate,
+                )
 
         if tensor.dim() > 1:
             tensor = tensor.squeeze()

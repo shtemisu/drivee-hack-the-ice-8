@@ -33,11 +33,12 @@ type Health struct {
 }
 
 type Transcript struct {
-	Text      string `json:"text"`
-	Engine    string `json:"engine"`
-	LatencyMs int    `json:"latencyMs"`
-	AudioMs   int    `json:"audioMs"`
-	SpeechMs  int    `json:"speechMs"`
+	Text       string  `json:"text"`
+	Engine     string  `json:"engine"`
+	LatencyMs  int     `json:"latencyMs"`
+	AudioMs    int     `json:"audioMs"`
+	SpeechMs   int     `json:"speechMs"`
+	Confidence float64 `json:"confidence"`
 }
 
 type Speech struct {

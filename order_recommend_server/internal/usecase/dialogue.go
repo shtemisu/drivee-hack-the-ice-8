@@ -125,19 +125,26 @@ func (d *Dispatcher) HandleAt(
 	d.handleMu.Lock()
 	defer d.handleMu.Unlock()
 
+	// dataTS — время смены для проверки доступности заказа. Если его нет,
+	// eventTS заменяется реальным временем и для TTL уже не годится.
+	dataTS := eventTS
 	if eventTS.IsZero() {
 		eventTS = d.clock.Now()
 	}
 	parsed := intent.Parse(text)
-	if auto && parsed.Type != intent.Accept && parsed.Type != intent.Skip && parsed.Type != intent.Bid {
-		// Автомикрофон включился сам после рекомендации. Настройки и
-		// постороннюю речь он не выполняет — для них есть push-to-talk.
-		return CommandResult{}, nil
-	}
+	// auto больше не ограничивает набор команд: в демо управление только
+	// голосом, поэтому во время активной рекомендации можно назвать и
+	// настройку, и повторить команду после «Не понял».
+	_ = auto
 
-	result, applyErr := d.apply(ctx, parsed)
+	result, applyErr := d.apply(ctx, parsed, dataTS)
 	if result.Speech == "" && result.Text != "" {
 		result.Speech = speechText(result.Text)
+	}
+	// Пустой результат — шум (например, голое число без активного заказа).
+	// Не отвечаем и не пишем в лог.
+	if result.Text == "" && result.Settings == nil {
+		return result, applyErr
 	}
 
 	realTS := d.clock.Now()
@@ -171,7 +178,11 @@ func (d *Dispatcher) HandleAt(
 	return result, applyErr
 }
 
-func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandResult, error) {
+func (d *Dispatcher) apply(
+	ctx context.Context,
+	parsed intent.Intent,
+	dataTS time.Time,
+) (CommandResult, error) {
 	result := CommandResult{
 		Intent: parsed.Type,
 		Quiet:  d.isQuiet(),
@@ -179,10 +190,17 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 	}
 
 	switch parsed.Type {
-	case intent.Accept:
+	case intent.Accept, intent.Yes:
 		order, ok := d.recommend.LastOrder(d.shiftID)
 		if !ok {
 			result.Text = "Нет активного заказа"
+			return result, nil
+		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
 			return result, nil
 		}
 
@@ -196,10 +214,17 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		result.Speech = fmt.Sprintf("Принял %d %s", order.PassengerPrice, rublesWord(order.PassengerPrice))
 		return result, nil
 
-	case intent.Skip:
+	case intent.Skip, intent.No:
 		order, ok := d.recommend.LastOrder(d.shiftID)
 		if !ok {
 			result.Text = "Нет активного заказа"
+			return result, nil
+		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
 			return result, nil
 		}
 		d.recommend.ClearLastOrder(d.shiftID)
@@ -211,11 +236,26 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 	case intent.Bid:
 		order, ok := d.recommend.LastOrder(d.shiftID)
 		if !ok {
-			result.Text = "Нет активного заказа"
+			// Без активного заказа ставка бессмысленна: не отвечаем,
+			// чтобы не реагировать на число/шум в салоне.
+			return result, nil
+		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
 			return result, nil
 		}
 
-		amount := parsed.Amount
+		// STT иногда склеивает лишние числа: «четыре четыреста триста».
+		// Даже если глагол «ставь» распознан, сумма всех числительных
+		// неверна — выбираем самый правдоподобный вариант по цене заказа.
+		amount := chooseBidAmount(
+			intent.BidCandidates(parsed.Raw),
+			order.PassengerPrice,
+			parsed.Amount,
+		)
 		if amount <= 0 {
 			// Без числа используем рекомендованную цену: не переспрашиваем.
 			amount = order.RecommendedPrice
@@ -230,13 +270,24 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		}
 		// Защита от шума/галлюцинации STT: «ставь 2» на заказ за 300 ₽ —
 		// это не ставка, а случайно распознанный звук.
-		if amount < 50 || (order.PassengerPrice > 0 && amount*2 < order.PassengerPrice) {
+		if amount < 50 {
 			result.OrderID = order.ID
 			result.Text = "Слишком низкая ставка"
 			result.Speech = "Слишком низкая ставка."
 			return result, nil
 		}
-		if amount > 1_000_000 {
+		// В данных кейса водители не ставят ниже цены пассажира:
+		// оптимальная ставка — ровно цена пассажира. Ниже не принимаем.
+		if order.PassengerPrice > 0 && amount < order.PassengerPrice {
+			result.OrderID = order.ID
+			result.Text = "Ставка ниже цены пассажира"
+			result.Speech = "Ставка ниже цены пассажира."
+			return result, nil
+		}
+		// Больше 2× цены пассажира — почти наверняка шум/ошибка STT.
+		// Такая ставка не должна ни применяться, ни попадать в лог как bid.
+		if amount > 1_000_000 ||
+			(order.PassengerPrice > 0 && amount > order.PassengerPrice*2) {
 			result.OrderID = order.ID
 			result.Text = "Слишком большая ставка"
 			result.Speech = "Слишком большая ставка."
@@ -406,6 +457,11 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		result.Text = "Говорю"
 		return result, nil
 
+	case intent.Thanks:
+		result.Text = "Пожалуйста"
+		result.Speech = "Пожалуйста."
+		return result, nil
+
 	case intent.ZoneAdvice:
 		zone, at := d.context()
 		if d.advisor == nil || zone == "" || at.IsZero() {
@@ -512,6 +568,51 @@ func (d *Dispatcher) setQuiet(quiet bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.quiet = quiet
+}
+
+func chooseBidAmount(candidates []int, passengerPrice, fallback int) int {
+	min := 50
+	if passengerPrice > 0 {
+		min = (passengerPrice + 1) / 2
+		if min < 50 {
+			min = 50
+		}
+	}
+	max := passengerPrice * 2
+
+	bestRound, bestOther := 0, 0
+	for _, value := range candidates {
+		if value < min {
+			continue
+		}
+		if passengerPrice > 0 && value > max {
+			continue
+		}
+		if value%10 == 0 {
+			if value > bestRound {
+				bestRound = value
+			}
+		} else if value > bestOther {
+			bestOther = value
+		}
+	}
+	if bestRound > 0 {
+		return bestRound
+	}
+	if bestOther > 0 {
+		return bestOther
+	}
+	return fallback
+}
+
+// orderGone проверяет, не истекло ли время последнего заказа к моменту
+// команды. Нулевое dataTS означает «время неизвестно» — не блокируем.
+func (d *Dispatcher) orderGone(dataTS time.Time) bool {
+	if dataTS.IsZero() {
+		return false
+	}
+	until := d.recommend.LastOrderUntil(d.shiftID)
+	return !until.IsZero() && dataTS.After(until)
 }
 
 func (d *Dispatcher) record(ctx context.Context, record Record) error {

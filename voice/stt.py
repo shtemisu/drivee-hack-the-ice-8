@@ -26,6 +26,9 @@ class Transcript:
     text: str
     engine: str
     latency_ms: int
+    # Средняя уверенность Vosk по словам. 0 — движок её не даёт.
+    # Нужна, чтобы не реагировать на фоновую речь и шум.
+    confidence: float = 0.0
 
 
 class MockSTT:
@@ -40,17 +43,80 @@ class MockSTT:
             text=self.text,
             engine=self.engine,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            confidence=1.0,
         )
+
+
+def _number_variants() -> list[str]:
+    from num2words import num2words  # noqa: PLC0415
+
+    values = list(range(50, 1001, 50)) + [1200, 1500, 2000, 2500, 3000, 4000, 5000, 8000, 10000]
+    return [num2words(value, lang="ru") for value in values]
+
+
+def command_grammar() -> list[str]:
+    """Словарь команд для Vosk.
+
+    Маленькая модель без грамматики теряет «не» и «от»
+    («не дальше 3 км» → «дальше 3 км»). Грамматика удерживает
+    ожидаемые фразы и заметно повышает точность на 10 командах.
+    """
+    numbers = _number_variants()
+    phrases = [
+        "бери", "возьми", "беру", "принимаю", "согласен",
+        "да", "нет", "да бери", "нет пропусти",
+        "спасибо", "спасибо большое", "большое спасибо", "благодарю", "благодарствую", "спс",
+        "тише", "потише", "громче", "погромче",
+        "пропусти", "пропускай", "следующий", "дальше",
+        "сколько я заработал", "сколько заработал", "сколько я сегодня заработал",
+        "сбрось условия", "отмени условия", "верни настройки", "верни как было",
+        "тихо", "помолчи", "замолчи", "говори", "не молчи",
+        "что ты умеешь",
+        "куда лучше ехать", "куда ехать", "где больше заказов",
+        "где сейчас больше заказов", "где спрос", "где выгодные заказы",
+        "где я могу больше заработать", "где можно больше заработать",
+        "где я больше заработаю", "куда поехать чтобы заработать",
+        "куда поехать за заработком", "в каком районе больше денег",
+        "в какой зоне больше заработать",
+        "в область не беру",
+    ]
+    # Голое число после рекомендации — тоже ставка («триста»).
+    phrases.extend(numbers)
+    for number in numbers:
+        phrases.extend([
+            f"ставь {number}", f"поставь {number}", f"предложи {number}",
+            f"только от {number}", f"минимум {number}", f"не меньше {number}",
+            f"не дальше {number} километров", f"не дальше {number} километра",
+            f"не более {number} километров", f"не более {number} километра",
+            f"минимум {number} километров", f"минимум {number} километра",
+            f"не меньше {number} километров", f"не меньше {number} километра",
+            f"минимум {number} метров",
+            f"дистанция {number} километров", f"дистанция {number} километра",
+            f"время подачи {number} минут", f"подача {number} минут",
+            f"хочу заработать {number}", f"цель {number}", f"цель на смену {number}",
+        ])
+    from num2words import num2words  # noqa: PLC0415
+
+    for zone in range(1, 58):
+        zone_word = num2words(zone, lang="ru")
+        phrases.extend([
+            f"игнорируй зону {zone_word}", f"не бери зону {zone_word}",
+            f"исключи зону {zone_word}",
+        ])
+    return phrases
 
 
 class VoskSTT:
     engine = "vosk"
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(self, model_path: str, use_grammar: bool | None = None) -> None:
         from vosk import Model  # noqa: PLC0415
 
         self._model = Model(model_path)
         self._lock = threading.Lock()
+        if use_grammar is None:
+            use_grammar = os.getenv("VOSK_GRAMMAR", "1") not in ("0", "false", "no")
+        self._grammar = json.dumps(command_grammar(), ensure_ascii=False) if use_grammar else None
 
     def transcribe(self, pcm: bytes, sample_rate: int) -> Transcript:
         from vosk import KaldiRecognizer  # noqa: PLC0415
@@ -60,15 +126,27 @@ class VoskSTT:
             pcm = audio.resample_pcm16(pcm, sample_rate, TARGET_RATE)
 
         with self._lock:
-            recognizer = KaldiRecognizer(self._model, TARGET_RATE)
+            if self._grammar:
+                recognizer = KaldiRecognizer(self._model, TARGET_RATE, self._grammar)
+            else:
+                recognizer = KaldiRecognizer(self._model, TARGET_RATE)
+            recognizer.SetWords(True)
             recognizer.AcceptWaveform(pcm)
             raw = recognizer.FinalResult()
 
-        text = json.loads(raw).get("text", "").strip()
+        payload = json.loads(raw)
+        text = payload.get("text", "").strip()
+        words = payload.get("result") or []
+        confidence = (
+            sum(float(word.get("conf", 0.0)) for word in words) / len(words)
+            if words
+            else 0.0
+        )
         return Transcript(
             text=text,
             engine=self.engine,
             latency_ms=int((time.perf_counter() - started) * 1000),
+            confidence=confidence,
         )
 
 

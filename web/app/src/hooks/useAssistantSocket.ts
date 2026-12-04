@@ -138,6 +138,11 @@ export function useAssistantSocket(
             break;
           case "session.state":
             setState(message);
+            if (message.quiet) {
+              audioRef.current?.pause();
+              audioRef.current = null;
+              setSpeaking(false);
+            }
             break;
           case "session.stats":
             setStats(message.stats);
@@ -219,6 +224,7 @@ export function useAssistantSocket(
       finishedAtMs?: number,
       auto = false,
       orderId?: number,
+      autoListen = false,
     ) => {
       const ts = shiftTimestamp(shiftRef.current, offsetRef.current);
       send({
@@ -229,6 +235,7 @@ export function useAssistantSocket(
         finishedAtMs,
         auto,
         orderId,
+        autoListen,
       });
       return ts;
     },

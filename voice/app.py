@@ -70,6 +70,7 @@ class App:
                 "latencyMs": 0,
                 "audioMs": before_ms,
                 "speechMs": 0,
+                "confidence": 0.0,
             }
 
         result = self.stt.transcribe(pcm, TARGET_RATE)
@@ -79,6 +80,7 @@ class App:
             "latencyMs": result.latency_ms,
             "audioMs": before_ms,
             "speechMs": speech_ms,
+            "confidence": getattr(result, "confidence", 0.0),
         }
 
     def synthesize(self, text: str) -> tts_module.Speech:

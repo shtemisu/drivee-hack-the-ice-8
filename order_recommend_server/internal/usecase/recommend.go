@@ -54,6 +54,10 @@ type session struct {
 	profitableBelowReservation map[int]struct{}
 	stats                      Stats
 	lastOrderID                int
+	// lastOrderUntil — до какого времени смены заказ ещё был в ленте
+	// или уведомлении. По нему команда «бери» после исчезновения заказа
+	// отклоняется, а не применяется к невидимому заказу.
+	lastOrderUntil time.Time
 }
 
 // Recommend — ядро сервиса рекомендаций.
@@ -165,6 +169,12 @@ func (r *Recommend) handle(
 ) error {
 	s.stats.Exposures++
 
+	// Заказ всё ещё в ленте — продлеваем его доступность. Иначе «бери»
+	// через пару секунд после рекомендации ошибочно считалось бы опоздавшим.
+	if s.lastOrderID == orderID && !availableUntil.IsZero() {
+		s.lastOrderUntil = availableUntil
+	}
+
 	// По этому заказу уже сказали «бери»/«почти» — не повторяемся.
 	if _, announced := s.announced[orderID]; announced {
 		return nil
@@ -257,7 +267,7 @@ func (r *Recommend) handle(
 	phrase := domain.Phrase{
 		OrderID:        orderID,
 		Text:           makePhrase(order, pickupM),
-		Speech:         fmt.Sprintf("Бери %d %s. Выгодно", order.PassengerPrice, rublesWord(order.PassengerPrice)),
+		Speech:         recommendationSpeech(order, pickupM),
 		Action:         domain.ActionRecommend,
 		Bid:            order.PassengerPrice,
 		Source:         source,
@@ -273,6 +283,7 @@ func (r *Recommend) handle(
 	// слышал/видел рекомендацию и может сказать «бери» или «ставь».
 	if r.trackOnOffer {
 		s.lastOrderID = orderID
+		s.lastOrderUntil = availableUntil
 	}
 
 	if err := r.sink.Offer(ctx, phrase); err != nil {
@@ -360,8 +371,37 @@ func (r *Recommend) SetLastOrder(shiftID, orderID int) {
 	defer r.mu.Unlock()
 
 	if s, ok := r.sessions[shiftID]; ok {
+		// Тот же заказ — сохраняем известное время доступности.
+		if s.lastOrderID != orderID {
+			s.lastOrderUntil = time.Time{}
+		}
 		s.lastOrderID = orderID
 	}
+}
+
+// SetLastOrderUntil фиксирует заказ вместе с моментом, когда он
+// перестанет быть доступен. Вызывается из политики в момент речи.
+func (r *Recommend) SetLastOrderUntil(shiftID, orderID int, until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if s, ok := r.sessions[shiftID]; ok {
+		s.lastOrderID = orderID
+		s.lastOrderUntil = until
+	}
+}
+
+// LastOrderUntil — момент, после которого последний заказ считается
+// ушедшим. Нулевое время означает «неизвестно».
+func (r *Recommend) LastOrderUntil(shiftID int) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[shiftID]
+	if !ok {
+		return time.Time{}
+	}
+	return s.lastOrderUntil
 }
 
 // LastOrder возвращает заказ, который ассистент рекомендовал последним.
@@ -386,6 +426,7 @@ func (r *Recommend) ClearLastOrder(shiftID int) {
 
 	if s, ok := r.sessions[shiftID]; ok {
 		s.lastOrderID = 0
+		s.lastOrderUntil = time.Time{}
 	}
 }
 
@@ -413,10 +454,42 @@ func (r *Recommend) Stats(shiftID int) Stats {
 }
 
 func makePhrase(order domain.Order, pickupM int) string {
+	tripKm := float64(order.TripDistanceM) / 1000
 	if pickupM > 0 {
-		return fmt.Sprintf("Бери: %.1f км, %d ₽", float64(pickupM)/1000, order.PassengerPrice)
+		return fmt.Sprintf(
+			"Бери: %d ₽, подача %.1f км, маршрут %.1f км",
+			order.PassengerPrice, float64(pickupM)/1000, tripKm,
+		)
 	}
-	return fmt.Sprintf("Бери: %d ₽", order.PassengerPrice)
+	return fmt.Sprintf("Бери: %d ₽, маршрут %.1f км", order.PassengerPrice, tripKm)
+}
+
+// recommendationSpeech — короткая фраза: цена, подача и длина маршрута.
+// Без «Выгодно» и лишних слов: TTS говорит быстрее, водитель раньше
+// освобождает микрофон.
+func recommendationSpeech(order domain.Order, _ int) string {
+	// В озвучке — только цена и длина маршрута: короче и быстрее.
+	// Подача остаётся в тексте карточки/панели.
+	if order.TripDistanceM <= 0 {
+		// Нет длины маршрута в данных — не произносим «0 метров».
+		return fmt.Sprintf("%d рублей.", order.PassengerPrice)
+	}
+	return fmt.Sprintf(
+		"%d рублей. Маршрут %s.",
+		order.PassengerPrice,
+		shortDistanceSpeech(order.TripDistanceM),
+	)
+}
+
+func shortDistanceSpeech(meters int) string {
+	if meters < 1000 {
+		return fmt.Sprintf("%d %s", meters, metersWord(meters))
+	}
+	km := int(math.Round(float64(meters) / 1000))
+	if km < 1 {
+		km = 1
+	}
+	return fmt.Sprintf("%d %s", km, kilometersWord(km))
 }
 
 func rublesWord(n int) string {

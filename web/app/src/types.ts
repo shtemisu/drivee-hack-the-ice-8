@@ -95,6 +95,9 @@ export type ClientMessage =
       ts: string;
       finishedAtMs?: number;
       auto?: boolean;
+      // autoListen — запись велась постоянным прослушиванием. Нужно,
+      // чтобы отбросить эхо собственной речи, но не блокировать PTT.
+      autoListen?: boolean;
       orderId?: number;
     }
   | { type: "settings.update"; settings: DriverSettingsView }
@@ -224,5 +227,7 @@ export interface Order {
   bidSuggested: boolean;
   // Км до подачи. null — подача неизвестна, показываем «—».
   distance: string;
+  // Длина маршрута поездки.
+  tripDistance: string;
   best?: boolean;
 }

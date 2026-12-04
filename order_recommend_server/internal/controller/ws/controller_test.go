@@ -292,7 +292,7 @@ func TestSessionStartAndRecommend(t *testing.T) {
 	if phrase.OrderID == nil || *phrase.OrderID != 1 {
 		t.Fatalf("order id: %+v", phrase.OrderID)
 	}
-	if phrase.Text != "Бери: 0.5 км, 300 ₽" {
+	if phrase.Text != "Бери: 300 ₽, подача 0.5 км, маршрут 1.0 км" {
 		t.Fatalf("text: %q", phrase.Text)
 	}
 	if phrase.SessionID != "s-40792" || phrase.TS != "2025-12-01T00:00:14" {

@@ -21,6 +21,8 @@ type Props = {
   transcript?: TranscriptMessage;
   onMicStart: () => void;
   onMicStop: () => void;
+  alwaysListen: boolean;
+  onAlwaysListenChange: (value: boolean) => void;
 };
 
 type Form = {
@@ -37,8 +39,8 @@ type Form = {
 const DEFAULTS: Form = {
   minPrice: 200,
   earnings: 600,
-  distanceKm: 5,
-  pickupMin: 5,
+  distanceKm: 0,
+  pickupMin: 0,
   rating: 4.8,
   goal: 0,
   voiceEnabled: true,
@@ -97,6 +99,8 @@ export function SettingsPanel({
   transcript,
   onMicStart,
   onMicStop,
+  alwaysListen,
+  onAlwaysListenChange,
 }: Props) {
   const [form, setForm] = useState<Form>(() => toForm(settings));
   const dirty = useRef(false);
@@ -181,6 +185,25 @@ export function SettingsPanel({
         </div>
 
         <div className="settings-row">
+          <MicIcon className="settings-row__icon" />
+          <span className="settings-row__label">Слушать постоянно</span>
+          <button
+            className={`switch${alwaysListen ? " is-on" : ""}`}
+            type="button"
+            aria-pressed={alwaysListen}
+            aria-label="Слушать постоянно"
+            onClick={() => onAlwaysListenChange(!alwaysListen)}
+          >
+            <span className="switch__knob" />
+          </button>
+        </div>
+        {alwaysListen && (
+          <p className="settings-hint">
+            Микрофон слушает всё время. Выключите, если вокруг шумно.
+          </p>
+        )}
+
+        <div className="settings-row">
           <span className="settings-row__ruble">ƒ</span>
           <span className="settings-row__label">Стандартная формула</span>
           <button
@@ -247,7 +270,8 @@ export function SettingsPanel({
               type="number"
               min="0"
               step="0.5"
-              value={form.distanceKm}
+              value={form.distanceKm === 0 ? "" : form.distanceKm}
+              placeholder="без ограничения"
               disabled={form.disablePersonalSettings}
               onChange={(event) => update("distanceKm", event.target.value)}
               onKeyDown={(event) => {
@@ -269,7 +293,8 @@ export function SettingsPanel({
               type="number"
               min="0"
               step="1"
-              value={form.pickupMin}
+              value={form.pickupMin === 0 ? "" : form.pickupMin}
+              placeholder="без ограничения"
               disabled={form.disablePersonalSettings}
               onChange={(event) => update("pickupMin", event.target.value)}
               onKeyDown={(event) => {

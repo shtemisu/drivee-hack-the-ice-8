@@ -109,6 +109,47 @@ func TestPolicyDropsExpiredByEventTime(t *testing.T) {
 	}
 }
 
+func TestPolicyDropsExpiredByDataTime(t *testing.T) {
+	policy := NewPolicy(&fakeSpeaker{}, &recordingRecorder{}, fakeClock{})
+	eventTS := time.Date(2025, 12, 1, 0, 0, 0, 0, time.Local)
+
+	// Следующий снимок ленты уже прошёл: заказ считается ушедшим.
+	policy.SetNow(eventTS.Add(2 * time.Second))
+	if err := policy.Offer(context.Background(), domain.Phrase{
+		OrderID:        1,
+		EventTS:        eventTS,
+		AvailableUntil: eventTS.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	policy.mu.Lock()
+	defer policy.mu.Unlock()
+	if len(policy.queue) != 0 {
+		t.Fatalf("expired phrase must be dropped, queue: %+v", policy.queue)
+	}
+}
+
+func TestPolicyKeepsPhraseWithinDataTime(t *testing.T) {
+	policy := NewPolicy(&fakeSpeaker{}, &recordingRecorder{}, fakeClock{})
+	eventTS := time.Date(2025, 12, 1, 0, 0, 0, 0, time.Local)
+
+	policy.SetNow(eventTS)
+	if err := policy.Offer(context.Background(), domain.Phrase{
+		OrderID:        1,
+		EventTS:        eventTS,
+		AvailableUntil: eventTS.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	policy.mu.Lock()
+	defer policy.mu.Unlock()
+	if len(policy.queue) != 1 {
+		t.Fatalf("unexpired phrase must stay, queue: %+v", policy.queue)
+	}
+}
+
 func TestPolicyQueueLimitKeepsBest(t *testing.T) {
 	policy := NewPolicy(&fakeSpeaker{}, &recordingRecorder{}, fakeClock{})
 	policy.speaking = true // имитируем занятость, воркер не нужен
