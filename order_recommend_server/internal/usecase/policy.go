@@ -25,6 +25,7 @@ type Policy struct {
 
 	mu            sync.Mutex
 	queue         []domain.Phrase
+	queued        map[int]struct{}
 	speaking      bool
 	current       *domain.Phrase
 	currentStart  time.Time
@@ -51,6 +52,7 @@ func NewPolicy(speaker Speaker, recorder Recorder, clock Clock) *Policy {
 		interruptFactor: 1.25,
 		interruptWindow: time.Second,
 		interruptGap:    300 * time.Millisecond,
+		queued:          make(map[int]struct{}),
 		wake:            make(chan struct{}, 1),
 	}
 }
@@ -92,6 +94,9 @@ func (p *Policy) Run(ctx context.Context) {
 
 		phrase := p.queue[0]
 		p.queue = p.queue[1:]
+		if phrase.OrderID != 0 {
+			delete(p.queued, phrase.OrderID)
+		}
 
 		if p.expiredLocked(phrase) {
 			p.mu.Unlock()
@@ -193,9 +198,24 @@ func (p *Policy) Offer(ctx context.Context, phrase domain.Phrase) error {
 		return nil
 	}
 
+	// Один заказ — одна фраза. Пока фраза ждёт в очереди или звучит,
+	// повторные предложения того же заказа не копим.
+	if phrase.OrderID != 0 {
+		if p.current != nil && p.current.OrderID == phrase.OrderID {
+			return nil
+		}
+		if _, ok := p.queued[phrase.OrderID]; ok {
+			return nil
+		}
+	}
+
 	if p.speaking && p.shouldInterruptLocked(phrase, now) {
 		p.interrupted = true
 		p.queue = []domain.Phrase{phrase}
+		p.queued = make(map[int]struct{})
+		if phrase.OrderID != 0 {
+			p.queued[phrase.OrderID] = struct{}{}
+		}
 		if p.currentCancel != nil {
 			p.currentCancel()
 		}
@@ -224,6 +244,9 @@ func (p *Policy) shouldInterruptLocked(newPhrase domain.Phrase, now time.Time) b
 func (p *Policy) enqueueLocked(phrase domain.Phrase) {
 	if len(p.queue) < p.maxQueue {
 		p.queue = append(p.queue, phrase)
+		if phrase.OrderID != 0 {
+			p.queued[phrase.OrderID] = struct{}{}
+		}
 		p.sortQueueLocked()
 		return
 	}
@@ -231,7 +254,13 @@ func (p *Policy) enqueueLocked(phrase domain.Phrase) {
 	// Очередь заполнена: заменяем худшую фразу, если новая лучше.
 	worst := p.queue[len(p.queue)-1]
 	if betterPhrase(phrase, worst) {
+		if worst.OrderID != 0 {
+			delete(p.queued, worst.OrderID)
+		}
 		p.queue[len(p.queue)-1] = phrase
+		if phrase.OrderID != 0 {
+			p.queued[phrase.OrderID] = struct{}{}
+		}
 		p.sortQueueLocked()
 	}
 }
@@ -259,6 +288,7 @@ func (p *Policy) SetQuiet(quiet bool) {
 	p.quiet = quiet
 	if quiet {
 		p.queue = nil
+		p.queued = make(map[int]struct{})
 		if p.currentCancel != nil {
 			p.currentCancel()
 		}
