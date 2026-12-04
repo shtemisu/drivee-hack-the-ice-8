@@ -35,6 +35,9 @@ func (s *wsSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart fun
 		return err
 	}
 	if phrase.OrderID != 0 {
+		s.session.recommend.MarkAnnounced(
+			s.session.shiftID, phrase.OrderID, phrase.Source,
+		)
 		s.session.recommend.SetLastOrderUntil(
 			s.session.shiftID, phrase.OrderID, phrase.AvailableUntil,
 		)

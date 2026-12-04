@@ -289,12 +289,17 @@ func (r *Recommend) handle(
 	if err := r.sink.Offer(ctx, phrase); err != nil {
 		return fmt.Errorf("offer phrase for order %d: %w", orderID, err)
 	}
-	s.announced[orderID] = struct{}{}
-	s.stats.Recommended++
-	if source == SourceNotification {
-		s.stats.RecommendedNotification++
-	} else {
-		s.stats.RecommendedFeed++
+	// В decision-режиме фраза доставляется сразу. В speech-режиме она
+	// может быть выброшена очередью/TTL/тихим режимом, поэтому отмечаем
+	// заказ озвученным только когда политика реально начала речь.
+	if r.trackOnOffer {
+		s.announced[orderID] = struct{}{}
+		s.stats.Recommended++
+		if source == SourceNotification {
+			s.stats.RecommendedNotification++
+		} else {
+			s.stats.RecommendedFeed++
+		}
 	}
 	return nil
 }
@@ -402,6 +407,28 @@ func (r *Recommend) LastOrderUntil(shiftID int) time.Time {
 		return time.Time{}
 	}
 	return s.lastOrderUntil
+}
+
+// MarkAnnounced вызывается, когда фраза реально начала звучать.
+// До этого заказ можно предлагать снова, если очередь его выбросила.
+func (r *Recommend) MarkAnnounced(shiftID, orderID int, source string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[shiftID]
+	if !ok {
+		return
+	}
+	if _, done := s.announced[orderID]; done {
+		return
+	}
+	s.announced[orderID] = struct{}{}
+	s.stats.Recommended++
+	if source == SourceNotification {
+		s.stats.RecommendedNotification++
+	} else {
+		s.stats.RecommendedFeed++
+	}
 }
 
 // LastOrder возвращает заказ, который ассистент рекомендовал последним.

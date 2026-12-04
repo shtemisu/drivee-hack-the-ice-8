@@ -1,5 +1,16 @@
 [
   {
+    "shiftId": 31560,
+    "driverId": 576,
+    "shiftStart": "2025-12-22T08:00:00",
+    "shiftEnd": "2025-12-22T08:10:06",
+    "durationS": 606,
+    "feedEvents": 111,
+    "notificationEvents": 24,
+    "ordersCount": 189,
+    "hasFinalSegment": false
+  },
+  {
     "shiftId": 40792,
     "driverId": 250,
     "shiftStart": "2025-12-01T00:00:00",
