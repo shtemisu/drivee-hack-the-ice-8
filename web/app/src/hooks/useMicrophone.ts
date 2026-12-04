@@ -69,10 +69,17 @@ export function useMicrophone(
       return;
     }
 
-    const finishedAtMs = Date.now();
     const hadProcessor = processorRef.current !== null;
     const wasAuto = autoStopRef.current;
     const hadSpeech = speechRef.current;
+    const lastVoice = lastVoiceRef.current;
+    // При авто-остановке запись обрывается через 900 мс тишины. В лог
+    // пишем момент последней речи, а не момент остановки: иначе скорость
+    // ответа в логе выглядит лучше, чем водитель слышит вживую.
+    let finishedAtMs = Date.now();
+    if (wasAuto && hadSpeech && lastVoice > 0) {
+      finishedAtMs -= Math.round(performance.now() - lastVoice);
+    }
     const chunks = chunksRef.current;
     const sampleRate = sampleRateRef.current;
     chunksRef.current = [];

@@ -127,6 +127,7 @@ export default function App() {
         finishedAtMs,
         autoOrderCommand,
         target,
+        auto,
       );
       pendingDriverRef.current = { ts, durationMs };
     },
@@ -186,7 +187,8 @@ export default function App() {
       } else if (
         phrase.text.startsWith("Слишком") ||
         phrase.text.startsWith("Скажи сумму") ||
-        phrase.text.startsWith("Нет активного заказа")
+        phrase.text.startsWith("Нет активного заказа") ||
+        phrase.text.startsWith("Заказ уже ушёл")
       ) {
         // Команда не применилась — не оставляем кнопку в состоянии
         // «Ставка отправлена»/«Заказ принят».

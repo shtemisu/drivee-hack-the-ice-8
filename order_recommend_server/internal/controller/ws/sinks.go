@@ -27,12 +27,17 @@ func (s *wsSpeaker) Speak(ctx context.Context, phrase domain.Phrase, onStart fun
 	}
 	audioURL, speechDuration := s.session.synthesize(ctx, speech)
 	started := s.session.now()
+	if speechDuration > 0 {
+		s.session.speakingUntil.Store(started.Add(speechDuration).UnixNano())
+	}
 
 	if err := s.session.sendPhrase(phrase, started, audioURL); err != nil {
 		return err
 	}
 	if phrase.OrderID != 0 {
-		s.session.recommend.SetLastOrder(s.session.shiftID, phrase.OrderID)
+		s.session.recommend.SetLastOrderUntil(
+			s.session.shiftID, phrase.OrderID, phrase.AvailableUntil,
+		)
 	}
 	if onStart != nil {
 		onStart(started)

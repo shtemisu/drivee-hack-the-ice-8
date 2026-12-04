@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"personal-ai-assistant/internal/domain"
 	"personal-ai-assistant/internal/usecase"
+	"personal-ai-assistant/internal/usecase/intent"
 )
 
 var errNotStarted = errors.New("session is not started")
@@ -58,6 +60,10 @@ type session struct {
 	timeTipSent  bool
 	restReminded bool
 	lastStats    usecase.Stats
+	// speakingUntil — до какого момента звучит аудио помощника (UnixNano).
+	// Пока оно играет, микрофон может слышать сам себя; такие команды
+	// отбрасываем, кроме «тише»/«громче».
+	speakingUntil atomic.Int64
 }
 
 func newSession(controller *Controller, conn *websocket.Conn) *session {
@@ -105,6 +111,9 @@ func (s *session) handle(raw []byte) error {
 		if err != nil {
 			return err
 		}
+		// Время смены двигаем до обработки: политика должна успеть
+		// выбросить фразы, чьи заказы уже ушли из ленты.
+		s.policy.SetNow(snapshot.TS)
 		if err := s.recommend.OnFeed(s.ctx, snapshot); err != nil {
 			return err
 		}
@@ -123,6 +132,7 @@ func (s *session) handle(raw []byte) error {
 		if err != nil {
 			return err
 		}
+		s.policy.SetNow(notification.SentTS)
 		if err := s.recommend.OnNotification(s.ctx, notification); err != nil {
 			return err
 		}
@@ -237,6 +247,16 @@ func (s *session) start(message startMessage) error {
 		go s.policy.Run(runCtx)
 	}
 	s.started = true
+
+	// Silero грузит модель лениво: первый синтез занимает ~1 с.
+	// Прогреваем её в фоне, пока водитель проходит онбординг.
+	if s.tts {
+		go func() {
+			warmCtx, cancel := context.WithTimeout(s.ctx, voiceTimeout)
+			defer cancel()
+			_, _ = s.voice.Synthesize(warmCtx, "Готов")
+		}()
+	}
 
 	if err := s.send(readyMessage{
 		Type:      "session.ready",
@@ -353,6 +373,17 @@ func (s *session) audioCommand(message audioCommandMessage) error {
 		return err
 	}
 
+	// Постоянное прослушивание слышит и самого помощника. Пропускаем
+	// такие команды, кроме «тише»/«громче», чтобы можно было перебить.
+	// Push-to-talk не ограничиваем: водитель нажал кнопку осознанно.
+	if message.AutoListen && s.now().UnixNano() < s.speakingUntil.Load() {
+		switch intent.Parse(text).Type {
+		case intent.Quiet, intent.Speak:
+		default:
+			return nil
+		}
+	}
+
 	if text == "" {
 		return s.reply(usecase.CommandResult{
 			Text:   "Не расслышал",
@@ -399,7 +430,11 @@ func (s *session) reply(result usecase.CommandResult, eventTS time.Time) error {
 		if speech == "" {
 			speech = phrase.Text
 		}
-		audioURL, _ = s.synthesize(s.ctx, speech)
+		var duration time.Duration
+		audioURL, duration = s.synthesize(s.ctx, speech)
+		if duration > 0 {
+			s.speakingUntil.Store(s.now().Add(duration).UnixNano())
+		}
 	}
 	return s.sendPhrase(phrase, s.now(), audioURL)
 }
@@ -469,10 +504,12 @@ func (s *session) observe(zone string, at time.Time) {
 
 	if !s.restReminded && !s.shiftStart.IsZero() {
 		restAfter := 4 * time.Hour
-		if duration := s.shiftEnd.Sub(s.shiftStart); duration > 0 && duration < 2*time.Hour {
+		if duration := s.shiftEnd.Sub(s.shiftStart); duration > 0 && duration < 4*time.Hour {
+			// На коротком демо-фрагменте не говорим «долго за рулём»
+			// через пять минут: напоминание не раньше 45 минут.
 			restAfter = duration - 5*time.Minute
-			if restAfter < duration/2 {
-				restAfter = duration / 2
+			if restAfter < 45*time.Minute {
+				restAfter = 45 * time.Minute
 			}
 		}
 		if at.Sub(s.shiftStart) >= restAfter {
@@ -514,18 +551,30 @@ func (s *session) observe(zone string, at time.Time) {
 }
 
 func (s *session) advise(text, speech string, at time.Time) {
-	go func() {
-		phrase := domain.Phrase{
-			Text:    text,
-			Speech:  speech,
-			Action:  domain.ActionAdvice,
-			EventTS: at,
-		}
-		started := s.now()
+	phrase := domain.Phrase{
+		Text:     text,
+		Speech:   speech,
+		Action:   domain.ActionAdvice,
+		EventTS:  at,
+		Priority: -1,
+	}
+	// В speech-режиме подсказка идёт через ту же политику, что и
+	// рекомендации: не перебивает их, соблюдает кулдаун и тихий режим.
+	if s.mode == "speech" && s.policy != nil {
+		_ = s.policy.Offer(s.ctx, phrase)
+		return
+	}
 
+	// decision-режим: политика не запущена, отправляем напрямую.
+	go func() {
+		started := s.now()
 		audioURL := ""
 		if s.tts {
-			audioURL, _ = s.synthesize(s.ctx, speech)
+			var duration time.Duration
+			audioURL, duration = s.synthesize(s.ctx, speech)
+			if duration > 0 {
+				s.speakingUntil.Store(started.Add(duration).UnixNano())
+			}
 		}
 		if err := s.sendPhrase(phrase, started, audioURL); err != nil {
 			return

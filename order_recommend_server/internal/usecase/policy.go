@@ -33,6 +33,10 @@ type Policy struct {
 	interrupted   bool
 	quiet         bool
 	lastErr       error
+	// dataNow — последнее известное время смены. Нужно для TTL: в replay
+	// нельзя сравнивать AvailableUntil с реальными часами, там 2026 год,
+	// а события из 2025-го.
+	dataNow time.Time
 
 	wake chan struct{}
 }
@@ -89,9 +93,7 @@ func (p *Policy) Run(ctx context.Context) {
 		phrase := p.queue[0]
 		p.queue = p.queue[1:]
 
-		// В replay проверяем TTL по времени события, а не по стенным часам:
-		// данные проигрываются из 2025 года, реальное время — 2026-е.
-		if !phrase.AvailableUntil.IsZero() && phrase.EventTS.After(phrase.AvailableUntil) {
+		if p.expiredLocked(phrase) {
 			p.mu.Unlock()
 			continue
 		}
@@ -147,19 +149,45 @@ func (p *Policy) Run(ctx context.Context) {
 }
 
 // Offer реализует PhraseSink. Выброшенная фраза — не ошибка.
+// SetNow обновляет текущее время смены. Вызывается на каждом событии
+// ленты/уведомления: по нему политика понимает, истекла ли фраза.
+func (p *Policy) SetNow(at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	p.mu.Lock()
+	if at.After(p.dataNow) {
+		p.dataNow = at
+	}
+	p.mu.Unlock()
+}
+
+// expiredLocked проверяет TTL по времени смены. Если время ещё не
+// приходило (CLI/тесты), работает старый запасной вариант.
+func (p *Policy) expiredLocked(phrase domain.Phrase) bool {
+	if phrase.AvailableUntil.IsZero() {
+		return false
+	}
+	if !p.dataNow.IsZero() {
+		return p.dataNow.After(phrase.AvailableUntil)
+	}
+	return phrase.EventTS.After(phrase.AvailableUntil)
+}
+
 func (p *Policy) Offer(ctx context.Context, phrase domain.Phrase) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	now := p.clock.Now()
-	// TTL в replay считается по времени события; см. комментарий в Run.
-	if !phrase.AvailableUntil.IsZero() && phrase.EventTS.After(phrase.AvailableUntil) {
-		return nil
-	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	// TTL: фраза не должна звучать, если заказ уже ушёл из ленты.
+	if p.expiredLocked(phrase) {
+		return nil
+	}
 
 	if p.quiet {
 		return nil

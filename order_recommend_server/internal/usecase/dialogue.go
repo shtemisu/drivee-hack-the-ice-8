@@ -125,6 +125,9 @@ func (d *Dispatcher) HandleAt(
 	d.handleMu.Lock()
 	defer d.handleMu.Unlock()
 
+	// dataTS — время смены для проверки доступности заказа. Если его нет,
+	// eventTS заменяется реальным временем и для TTL уже не годится.
+	dataTS := eventTS
 	if eventTS.IsZero() {
 		eventTS = d.clock.Now()
 	}
@@ -138,7 +141,7 @@ func (d *Dispatcher) HandleAt(
 		return CommandResult{}, nil
 	}
 
-	result, applyErr := d.apply(ctx, parsed)
+	result, applyErr := d.apply(ctx, parsed, dataTS)
 	if result.Speech == "" && result.Text != "" {
 		result.Speech = speechText(result.Text)
 	}
@@ -179,7 +182,11 @@ func (d *Dispatcher) HandleAt(
 	return result, applyErr
 }
 
-func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandResult, error) {
+func (d *Dispatcher) apply(
+	ctx context.Context,
+	parsed intent.Intent,
+	dataTS time.Time,
+) (CommandResult, error) {
 	result := CommandResult{
 		Intent: parsed.Type,
 		Quiet:  d.isQuiet(),
@@ -191,6 +198,13 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		order, ok := d.recommend.LastOrder(d.shiftID)
 		if !ok {
 			result.Text = "Нет активного заказа"
+			return result, nil
+		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
 			return result, nil
 		}
 
@@ -210,6 +224,13 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 			result.Text = "Нет активного заказа"
 			return result, nil
 		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
+			return result, nil
+		}
 		d.recommend.ClearLastOrder(d.shiftID)
 
 		result.OrderID = order.ID
@@ -221,6 +242,13 @@ func (d *Dispatcher) apply(ctx context.Context, parsed intent.Intent) (CommandRe
 		if !ok {
 			// Без активного заказа ставка бессмысленна: не отвечаем,
 			// чтобы не реагировать на число/шум в салоне.
+			return result, nil
+		}
+		if d.orderGone(dataTS) {
+			d.recommend.ClearLastOrder(d.shiftID)
+			result.OrderID = order.ID
+			result.Text = "Заказ уже ушёл"
+			result.Speech = "Заказ уже ушёл."
 			return result, nil
 		}
 
@@ -571,6 +599,16 @@ func chooseBidAmount(candidates []int, passengerPrice, fallback int) int {
 		return bestOther
 	}
 	return fallback
+}
+
+// orderGone проверяет, не истекло ли время последнего заказа к моменту
+// команды. Нулевое dataTS означает «время неизвестно» — не блокируем.
+func (d *Dispatcher) orderGone(dataTS time.Time) bool {
+	if dataTS.IsZero() {
+		return false
+	}
+	until := d.recommend.LastOrderUntil(d.shiftID)
+	return !until.IsZero() && dataTS.After(until)
 }
 
 func (d *Dispatcher) record(ctx context.Context, record Record) error {

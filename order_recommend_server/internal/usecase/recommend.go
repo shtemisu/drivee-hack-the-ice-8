@@ -54,6 +54,10 @@ type session struct {
 	profitableBelowReservation map[int]struct{}
 	stats                      Stats
 	lastOrderID                int
+	// lastOrderUntil — до какого времени смены заказ ещё был в ленте
+	// или уведомлении. По нему команда «бери» после исчезновения заказа
+	// отклоняется, а не применяется к невидимому заказу.
+	lastOrderUntil time.Time
 }
 
 // Recommend — ядро сервиса рекомендаций.
@@ -165,6 +169,12 @@ func (r *Recommend) handle(
 ) error {
 	s.stats.Exposures++
 
+	// Заказ всё ещё в ленте — продлеваем его доступность. Иначе «бери»
+	// через пару секунд после рекомендации ошибочно считалось бы опоздавшим.
+	if s.lastOrderID == orderID && !availableUntil.IsZero() {
+		s.lastOrderUntil = availableUntil
+	}
+
 	// По этому заказу уже сказали «бери»/«почти» — не повторяемся.
 	if _, announced := s.announced[orderID]; announced {
 		return nil
@@ -273,6 +283,7 @@ func (r *Recommend) handle(
 	// слышал/видел рекомендацию и может сказать «бери» или «ставь».
 	if r.trackOnOffer {
 		s.lastOrderID = orderID
+		s.lastOrderUntil = availableUntil
 	}
 
 	if err := r.sink.Offer(ctx, phrase); err != nil {
@@ -360,8 +371,37 @@ func (r *Recommend) SetLastOrder(shiftID, orderID int) {
 	defer r.mu.Unlock()
 
 	if s, ok := r.sessions[shiftID]; ok {
+		// Тот же заказ — сохраняем известное время доступности.
+		if s.lastOrderID != orderID {
+			s.lastOrderUntil = time.Time{}
+		}
 		s.lastOrderID = orderID
 	}
+}
+
+// SetLastOrderUntil фиксирует заказ вместе с моментом, когда он
+// перестанет быть доступен. Вызывается из политики в момент речи.
+func (r *Recommend) SetLastOrderUntil(shiftID, orderID int, until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if s, ok := r.sessions[shiftID]; ok {
+		s.lastOrderID = orderID
+		s.lastOrderUntil = until
+	}
+}
+
+// LastOrderUntil — момент, после которого последний заказ считается
+// ушедшим. Нулевое время означает «неизвестно».
+func (r *Recommend) LastOrderUntil(shiftID int) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	s, ok := r.sessions[shiftID]
+	if !ok {
+		return time.Time{}
+	}
+	return s.lastOrderUntil
 }
 
 // LastOrder возвращает заказ, который ассистент рекомендовал последним.
@@ -386,6 +426,7 @@ func (r *Recommend) ClearLastOrder(shiftID int) {
 
 	if s, ok := r.sessions[shiftID]; ok {
 		s.lastOrderID = 0
+		s.lastOrderUntil = time.Time{}
 	}
 }
 

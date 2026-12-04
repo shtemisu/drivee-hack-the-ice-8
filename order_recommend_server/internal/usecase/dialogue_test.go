@@ -242,6 +242,37 @@ func TestDispatcherAutoIgnoresNonOrderCommands(t *testing.T) {
 	}
 }
 
+func TestDispatcherRejectsCommandForGoneOrder(t *testing.T) {
+	f := newDispatcherFixture(t, domain.DriverSettings{})
+	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
+	pickupM := 500
+
+	// Заказ был доступен только две секунды.
+	err := f.recommend.OnFeed(context.Background(), domain.FeedSnapshot{
+		ShiftID:        f.shift.ID,
+		TS:             at,
+		AvailableUntil: at.Add(2 * time.Second),
+		Offers:         []domain.Offer{{OrderID: 1, PickupM: &pickupM}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Водитель отвечает через три секунды — заказ уже ушёл.
+	result, err := f.dispatcher.HandleAt(
+		context.Background(), "бери", at.Add(3*time.Second), time.Time{}, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "Заказ уже ушёл" || result.OrderID != 1 {
+		t.Fatalf("result: %+v", result)
+	}
+	if result.Bid != 0 {
+		t.Fatalf("expired order must not take a bid: %+v", result)
+	}
+}
+
 func TestDispatcherAutoAcceptsYesAndNo(t *testing.T) {
 	at := time.Date(2025, 12, 1, 10, 7, 0, 0, time.Local)
 

@@ -224,6 +224,7 @@ export function useAssistantSocket(
       finishedAtMs?: number,
       auto = false,
       orderId?: number,
+      autoListen = false,
     ) => {
       const ts = shiftTimestamp(shiftRef.current, offsetRef.current);
       send({
@@ -234,6 +235,7 @@ export function useAssistantSocket(
         finishedAtMs,
         auto,
         orderId,
+        autoListen,
       });
       return ts;
     },
